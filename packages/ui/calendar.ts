@@ -109,7 +109,10 @@ export function calendar(
       y = first.getFullYear(),
       m = first.getMonth() + 1;
     const title = document.createElement("strong");
-    title.textContent = y + " 年 " + m + " 月";
+    title.textContent = m + " 月";
+    const year = document.createElement("small");
+    year.textContent = String(y);
+    title.append(year);
     const prev = control("‹", () => {
         offset--;
         draw();
@@ -122,6 +125,19 @@ export function calendar(
         offset = 0;
         draw();
       });
+    back.className = "today";
+    for (const [button, d] of [
+      [prev, "M15 5l-7 7 7 7"],
+      [next, "M9 5l7 7-7 7"],
+    ] as const) {
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("aria-hidden", "true");
+      const path = document.createElementNS(svg.namespaceURI, "path");
+      path.setAttribute("d", d);
+      svg.append(path);
+      button.replaceChildren(svg);
+    }
     prev.setAttribute("aria-label", "上个月");
     next.setAttribute("aria-label", "下个月");
     head.replaceChildren(title, prev, back, next);
@@ -157,6 +173,9 @@ export function calendar(
         else if (due.length === 1) open(due[0]);
         else choose(date, due);
       });
+      const number = document.createElement("b");
+      number.textContent = String(n);
+      b.replaceChildren(number);
       b.dataset.date = date;
       b.setAttribute(
         "aria-label",

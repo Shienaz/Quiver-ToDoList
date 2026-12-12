@@ -364,7 +364,7 @@ export function mount(host: HostBridge, name: string) {
     const todo = data.items.filter(
       (i) => !i.deletedAt && !["done", "archived"].includes(i.status),
     );
-    count.textContent = todo.length + " 待办";
+    count.textContent = todo.length + " 项待办";
     for (const [b, state] of [
       [all, !byDate],
       [date, byDate && !soon],
@@ -434,7 +434,9 @@ export function mount(host: HostBridge, name: string) {
         if (current) s.insertBefore(el("em", "当前"), s.lastChild);
         n.append(s, ...visible.map(row));
         if (!visible.length) {
-          const add = btn(w ? "在此添加任务" : "在此添加待办", () => create(w?.id));
+          const add = btn(w ? "在此添加任务" : "在此添加待办", () =>
+            create(w?.id),
+          );
           add.prepend(icon("plus"));
           add.className = "add";
           n.append(add);
@@ -472,7 +474,7 @@ export function mount(host: HostBridge, name: string) {
     list.scrollTop = scroll;
   }
   const today = () => localDay();
-  let dateStamp = today()+" "+new Date().getTimezoneOffset();
+  let dateStamp = today() + " " + new Date().getTimezoneOffset();
   function checkDate() {
     const stamp = today() + " " + new Date().getTimezoneOffset();
     if (dateStamp !== stamp) {

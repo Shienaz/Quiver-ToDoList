@@ -9,15 +9,6 @@ const { chromium } = require("playwright-core");
       const db = {};
       window.orca = {
         on: (k, fn) => (window[k] = fn),
-        host: {
-          has: () => true,
-          call: async () => ({
-            cssFontFamily: "Arial",
-            fontSize: 14,
-            fontWeight: "400",
-            lineHeight: 21,
-          }),
-        },
         plugin: {
           on() {},
           async request(name, { op, path, value }) {
@@ -51,17 +42,28 @@ const { chromium } = require("playwright-core");
     );
     await p.waitForSelector("details.active");
     const expect = require("node:assert/strict");
+    expect.equal(
+      await p.evaluate(() => typeof window["editor.typography.changed"]),
+      "undefined",
+    );
+    expect.match(
+      await p.locator("body").evaluate((n) => getComputedStyle(n).fontFamily),
+      /LXGW WenKai/,
+    );
     await p.evaluate(() =>
-      window["editor.typography.changed"]({
-        fontFamily: "Verdana",
-        fontSize: 15,
-        fontWeight: "400",
-        lineHeight: 21,
-      }),
+      document.documentElement.style.setProperty(
+        "--orca-ui-font-family",
+        "Arial",
+      ),
     );
     expect.equal(
-      await p.evaluate(() => document.documentElement.style.fontSize),
-      "15px",
+      await p
+        .locator("#add-task")
+        .evaluate((n) => getComputedStyle(n).fontFamily),
+      "Arial",
+    );
+    await p.evaluate(() =>
+      document.documentElement.style.removeProperty("--orca-ui-font-family"),
     );
     const add = async (title, day, cold = false) => {
       await p.click("#add-task");
@@ -106,6 +108,9 @@ const { chromium } = require("playwright-core");
       [348, "dark"],
       [280, "light"],
       [420, "light"],
+      [280, "dark"],
+      [420, "dark"],
+      [348, "light"],
     ]) {
       await p.setViewportSize({ width: w, height: 620 });
       await p.evaluate(
@@ -133,10 +138,27 @@ const { chromium } = require("playwright-core");
           document.querySelector("nav").clientWidth,
         ]),
       );
+      const deviation = await p
+        .locator(".dates button")
+        .evaluateAll((buttons) =>
+          Math.max(
+            ...buttons.map((b) => {
+              const r = b.getBoundingClientRect(),
+                text = b.firstElementChild.getBoundingClientRect();
+              return Math.max(
+                Math.abs(r.width - r.height),
+                Math.abs(r.left + r.width / 2 - text.left - text.width / 2),
+                Math.abs(r.top + r.height / 2 - text.top - text.height / 2),
+              );
+            }),
+          ),
+        );
+      console.log("Max date box deviation (px)", deviation);
+      expect.ok(deviation < 0.51);
       await p.screenshot({
         path: require("node:path").join(
           require("node:os").tmpdir(),
-          "quiver012-" + w + ".png",
+          "quiver013-" + w + "-" + colorScheme + ".png",
         ),
       });
     }

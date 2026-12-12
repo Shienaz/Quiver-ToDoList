@@ -26,7 +26,7 @@ Quiver-ToDoList/
     └── web-workbench/ # Cloud personal workbench & PWA
 ```
 
-## Orca plugin · 0.1.2 Beta
+## Orca plugin · 0.1.3 Beta
 
 Requires Orca 1.4.259 or later. Install the self-contained plugin from GitHub.
 
@@ -49,8 +49,8 @@ pnpm --filter @quiver/desktop dev
 ## Publish the plugin
 
 Update the version in `apps/orca-plugin/orca-plugin.json`, commit and push the source. Run `pnpm release:orca` for a local rehearsal. Run `pnpm release:orca --publish` to build and validate the isolated plugin tree and push the release branch and version tag atomically to origin. The first release has no source branch parent. Subsequent releases retain plugin history. Create a GitHub prerelease from the tag for beta builds.
-## Windows x64
+## Desktop · Windows, macOS, Linux
 
-[Download 0.1.2 Beta](https://github.com/Shienaz/Quiver-ToDoList/releases/tag/v0.1.2-beta) for the current-user installer or standalone executable. Both use WebView2. The binaries are unsigned. Press Alt+Shift+Q to capture a task. Close hides the window. Exit from the tray menu.
+[Download 0.1.3 Beta](https://github.com/Shienaz/Quiver-ToDoList/releases/tag/v0.1.3-beta) for Windows x64 (WebView2), macOS on Intel and Apple silicon, or Debian/Ubuntu amd64. The sidebar uses the host UI font when exposed, falling back to locally installed LXGW WenKai and system fonts. No font is bundled. The binaries are unsigned. Press Alt+Shift+Q to capture a task. Close hides the window. Exit from the tray menu.
 
 Build with `pnpm --filter @quiver/desktop bundle` on Windows. Run `node scripts/sidebar-smoke.cjs` with Chrome installed for the isolated sidebar interaction test.
