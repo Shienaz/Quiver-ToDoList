@@ -3,7 +3,8 @@
   "scripts": {
     "build": "pnpm -r build",
     "test": "pnpm -r test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "release:orca": "node scripts/release-orca.mjs"
   },
   "devDependencies": {
     "typescript": "^5.9.0",
