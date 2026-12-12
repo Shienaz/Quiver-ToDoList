@@ -1,0 +1,12 @@
+{
+  "name": "@quiver/desktop",
+  "private": true,
+  "dependencies": {
+    "@quiver/core": "workspace:*",
+    "@quiver/ui": "workspace:*"
+  },
+  "scripts": {
+    "build": "esbuild src/panel.ts --bundle --outfile=dist/panel.js && node -e \"require('fs').copyFileSync('index.html','dist/index.html')\"",
+    "dev": "pnpm build && cargo run --manifest-path src-tauri/Cargo.toml"
+  }
+}

@@ -1,0 +1,33 @@
+import { mount } from "@quiver/ui";
+declare const window: Window & {
+  __TAURI__: {
+    core: { invoke<T>(cmd: string, args: unknown): Promise<T> };
+    event: { listen(key: string, fn: () => void): Promise<() => void> };
+  };
+};
+const { core, event } = window.__TAURI__;
+function call<T>(op: string, path = "", value = "") {
+  return core.invoke<T>("local", { op, path, value });
+}
+event.listen("capture", () => document.getElementById("inbox")?.focus());
+mount(
+  {
+    storage: {
+      list: (p) => call("list", p),
+      read: (p) => call("read", p),
+      write: (p, v) => call("write", p, v),
+      remove: (p) => call("remove", p),
+      watch: async (fn) => {
+        let timer: number;
+        return event.listen("changed", () => {
+          clearTimeout(timer);
+          timer = window.setTimeout(fn, 180);
+        });
+      },
+    },
+    settings: () => call("settings"),
+    configure: (root, key) => call("configure", root, key),
+    pin: () => call("pin"),
+  },
+  "desktop",
+);
