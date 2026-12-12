@@ -7,10 +7,11 @@
     "release:orca": "node scripts/release-orca.mjs"
   },
   "devDependencies": {
-    "typescript": "^5.9.0",
     "@types/node": "^24",
     "esbuild": "^0.25",
+    "playwright-core": "^1.66.0",
+    "prettier": "^3",
     "tsx": "^4",
-    "prettier": "^3"
+    "typescript": "^5.9.0"
   }
 }

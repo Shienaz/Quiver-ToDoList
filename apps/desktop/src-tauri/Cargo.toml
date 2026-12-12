@@ -1,11 +1,11 @@
 [package]
 name="quiver"
-version="0.1.0"
+version="0.1.1-beta"
 edition="2021"
 [build-dependencies]
-tauri-build="2"
+tauri-build= { version = "2", features = [] }
 [dependencies]
-tauri={version="2",features=["tray-icon"]}
+tauri= {version="2",features= ["tray-icon"] }
 tauri-plugin-global-shortcut="2"
 notify="8"
 tempfile="3"

@@ -1,6 +1,10 @@
 import { mount } from "@quiver/ui";
 import type { HostBridge } from "@quiver/core";
 declare const orca: {
+  on(
+    event: "theme",
+    fn: (theme: { colorScheme: "dark" | "light" }) => void,
+  ): unknown;
   plugin: {
     request<T>(name: string, input: unknown): Promise<T>;
     on(key: string, handler: () => void): { dispose(): void };
@@ -25,4 +29,8 @@ const OrcaHostBridge: HostBridge = {
   context: () => rpc("context"),
   open: (id) => rpc("open", id),
 };
+orca.on(
+  "theme",
+  ({ colorScheme }) => (document.documentElement.dataset.mode = colorScheme),
+);
 mount(OrcaHostBridge, "orca");

@@ -7,6 +7,10 @@
   },
   "scripts": {
     "build": "esbuild src/panel.ts --bundle --outfile=dist/panel.js && node -e \"require('fs').copyFileSync('index.html','dist/index.html')\"",
+    "bundle": "pnpm build && tauri build --bundles nsis",
     "dev": "pnpm build && cargo run --manifest-path src-tauri/Cargo.toml"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0"
   }
 }
