@@ -6,18 +6,18 @@
   --quiver-muted: color-mix(in srgb, var(--quiver-text) 72%, var(--quiver-bg));
   --quiver-border: color-mix(in srgb, var(--quiver-text) 14%, var(--quiver-bg));
   --soft: color-mix(in srgb, var(--quiver-text) 5%, var(--quiver-bg));
-  --surface: #f8faf9;
-  --foreground: #16282a;
-  --accent: #006d60;
-  --danger: #b63135;
+  --surface: #fafafa;
+  --foreground: #202020;
+
+  --danger: #111;
   font-family: var(
     --orca-ui-font-family,
     var(--orca-font-family, "LXGW WenKai", "霞鹜文楷", system-ui, sans-serif)
   );
   font-size: var(--orca-ui-font-size, 15px);
   line-height: 1.45;
-  --cta: light-dark(#51dfbd, #76f1cf);
-  --brand: light-dark(#006553, #8cf4d9);
+  --cta: light-dark(#181818, #fafafa);
+  --brand: light-dark(#151515, #fff);
   --ink: var(--brand);
   --tint: color-mix(in srgb, var(--brand) 10%, var(--quiver-bg));
   color: var(--quiver-text);
@@ -25,10 +25,10 @@
 }
 :root[data-mode="dark"] {
   color-scheme: dark;
-  --surface: #171b20;
-  --foreground: #edf2f1;
-  --accent: #67d9bc;
-  --danger: #ff9894;
+  --surface: #181818;
+  --foreground: #eeeeee;
+
+  --danger: #fff;
 }
 :root[data-mode="light"] {
   color-scheme: light;
@@ -159,19 +159,19 @@ header small {
 button.entry,
 .primary {
   background: var(--cta);
-  color: #062f29;
+  color: light-dark(#fff, #131313);
   font-weight: 700;
 }
 button.entry {
-  background: light-dark(#181818, #fafafa);
-  color: light-dark(#fff, #131313);
+  background: light-dark(#e8e8e8, #fafafa);
+  color: #151515;
   height: 43px;
   flex: none;
   border-radius: 11px;
   letter-spacing: 0.035em;
   font-size: 1.1rem;
   gap: 7px;
-  box-shadow: 0 3px 8px #04221e14;
+  box-shadow: 0 3px 8px #0001;
 }
 .entry svg {
   width: 19px;
@@ -179,21 +179,21 @@ button.entry {
   stroke-width: 2.1;
 }
 button.entry:hover {
-  background: light-dark(#303030, #ededed);
+  background: light-dark(#dedede, #ededed);
 }
 .primary:hover {
-  background: color-mix(in srgb, var(--cta) 82%, white);
+  background: color-mix(in srgb, var(--cta) 87%, var(--quiver-bg));
 }
 button.entry:active,
 .primary:active {
   transform: translateY(1px);
 }
 .entry:focus-visible {
-  outline-color: light-dark(#fff, #121212);
+  outline-color: #333;
   outline-offset: -4px;
 }
 .primary:focus-visible {
-  outline-color: #085c4d;
+  outline-color: light-dark(#fff, #121212);
   outline-offset: -4px;
 }
 ::placeholder {
@@ -374,7 +374,7 @@ input[type="checkbox"]:checked:after {
   content: "";
   width: 7px;
   height: 4px;
-  border: solid #042f26;
+  border: solid light-dark(#fff, #121212);
   border-width: 0 0 2px 2px;
   transform: translateY(-1px) rotate(-45deg);
 }
@@ -457,7 +457,7 @@ dialog {
   color: inherit;
 }
 dialog::backdrop {
-  background: #071c254d;
+  background: #0005;
 }
 form {
   display: grid;
@@ -527,10 +527,10 @@ footer button {
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-mode]) {
-    --surface: #171b20;
-    --foreground: #edf2f1;
-    --accent: #67d9bc;
-    --danger: #ff9894;
+    --surface: #181818;
+    --foreground: #eeeeee;
+
+    --danger: #fff;
   }
 }
 article section button:not(.task) {
@@ -633,13 +633,18 @@ article section button:not(.task) {
   letter-spacing: 0;
 }
 .dates button.deadline {
-  background: light-dark(#ffe2bc, #60462e);
-  color: light-dark(#773405, #ffdaaa);
+  background: light-dark(#353535, #dfdfdf);
+  color: light-dark(#fff, #141414);
   font-weight: 700;
 }
 .dates button[aria-current] {
   box-shadow: inset 0 0 0 1.8px var(--brand);
   font-weight: 700;
+}
+.dates button[aria-current].deadline {
+  box-shadow:
+    inset 0 0 0 1.8px var(--brand),
+    inset 0 0 0 3.5px var(--quiver-bg);
 }
 .dates button[aria-current]:not(.deadline) {
   background: var(--tint);
@@ -677,11 +682,12 @@ time.late {
   font-weight: 650;
 }
 time.urgent {
-  color: light-dark(#963909, #ffbc70);
-  background: color-mix(in srgb, #ff9633 15%, var(--quiver-bg));
+  color: light-dark(#191919, #fff);
+  background: color-mix(in srgb, var(--brand) 15%, var(--quiver-bg));
 }
 time.late {
-  background: color-mix(in srgb, var(--danger) 14%, var(--quiver-bg));
+  background: var(--cta);
+  color: light-dark(white, #171717);
 }
 fieldset {
   min-width: 0;

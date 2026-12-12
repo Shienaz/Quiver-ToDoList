@@ -138,6 +138,14 @@ const { chromium } = require("playwright-core");
           document.querySelector("nav").clientWidth,
         ]),
       );
+      const colors = await p.locator("#add-task").evaluate((el) => {
+        const s = getComputedStyle(el);
+        return [s.backgroundColor, s.color];
+      });
+      expect.deepEqual(colors, [
+        colorScheme === "light" ? "rgb(232, 232, 232)" : "rgb(250, 250, 250)",
+        "rgb(21, 21, 21)",
+      ]);
       const deviation = await p
         .locator(".dates button")
         .evaluateAll((buttons) =>
