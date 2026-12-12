@@ -1,0 +1,17 @@
+{
+  "name": "@quiver/core",
+  "type": "module",
+  "exports": {
+    ".": "./index.ts",
+    "./node": "./node.ts"
+  },
+  "scripts": {
+    "test": "tsx --test core.test.ts",
+    "build": "tsc -p ../../tsconfig.json"
+  },
+  "dependencies": {
+    "ulid": "^3",
+    "zod": "^3.25",
+    "chokidar": "^4"
+  }
+}

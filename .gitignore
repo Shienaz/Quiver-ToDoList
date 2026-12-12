@@ -26,3 +26,9 @@ Thumbs.db
 *.log
 *.tmp
 *.tmp.*
+
+node_modules/
+dist/
+target/
+.orca/
+gen/

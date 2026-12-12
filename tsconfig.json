@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.base.json",
+  "include": [
+    "packages/**/*.ts",
+    "apps/*/src/**/*.ts"
+  ],
+  "exclude": [
+    "apps/orca-plugin/src/*.ts"
+  ]
+}
