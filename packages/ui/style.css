@@ -1,0 +1,125 @@
+:root {
+  color-scheme: light dark;
+  --quiver-bg: #fafbf9;
+  --quiver-text: #213132;
+  --quiver-accent: #157968;
+  --quiver-border: #dbe2df;
+  --quiver-muted: #647775;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --quiver-bg: #191e22;
+    --quiver-text: #edf2ef;
+    --quiver-accent: #67d9bc;
+    --quiver-border: #364146;
+    --quiver-muted: #9baeb2;
+  }
+}
+* {
+  box-sizing: border-box;
+}
+body,
+dialog {
+  background: var(--quiver-bg);
+  color: var(--quiver-text);
+  font: 14px/1.55 system-ui;
+  margin: 0;
+  padding: 12px;
+}
+body {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  gap: 12px;
+}
+main {
+  overflow: auto;
+}
+header,
+article {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+header {
+  flex-wrap: wrap;
+}
+button,
+input,
+select,
+textarea,
+dialog {
+  font: inherit;
+  border-radius: 7px;
+  border: 1px solid var(--quiver-border);
+  padding: 5px 8px;
+}
+button {
+  cursor: pointer;
+  color: inherit;
+  background: transparent;
+  font-size: 12px;
+}
+button:hover,
+.on,
+.active summary {
+  color: var(--quiver-accent);
+  border-color: currentColor;
+}
+summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding: 9px;
+  border-left: 3px solid transparent;
+}
+article {
+  padding: 7px 0;
+  border-bottom: 1px solid var(--quiver-border);
+}
+section {
+  flex: 1;
+  min-width: 0;
+}
+section button {
+  display: block;
+  border: none;
+  text-align: left;
+  padding: 2px;
+  overflow-wrap: anywhere;
+}
+section button:first-child {
+  font-size: 14px;
+}
+small,
+p,
+aside,
+section button + button {
+  color: var(--quiver-muted);
+  overflow-wrap: anywhere;
+}
+input:checked + section {
+  text-decoration: line-through;
+  opacity: 0.6;
+}
+input {
+  accent-color: var(--quiver-accent);
+}
+#inbox {
+  padding: 12px;
+  border-color: var(--quiver-accent);
+}
+dialog {
+  margin: auto;
+  width: min(90vw, 380px);
+}
+form {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+}
+textarea {
+  min-height: 90px;
+}
+aside:empty {
+  display: none;
+}
