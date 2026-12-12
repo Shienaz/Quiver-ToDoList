@@ -9,7 +9,7 @@ const { core, event } = window.__TAURI__;
 function call<T>(op: string, path = "", value = "") {
   return core.invoke<T>("local", { op, path, value });
 }
-event.listen("capture", () => document.getElementById("inbox")?.focus());
+event.listen("capture", () => document.getElementById("add-task")?.click());
 mount(
   {
     storage: {

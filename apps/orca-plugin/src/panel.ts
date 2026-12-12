@@ -1,6 +1,11 @@
 import { mount } from "@quiver/ui";
 import type { HostBridge } from "@quiver/core";
 declare const orca: {
+  host?: {
+    has(name: string): boolean;
+    call(name: string, input: object): Promise<Typography>;
+  };
+  on(event: "editor.typography.changed", fn: (t: Typography) => void): unknown;
   on(
     event: "theme",
     fn: (theme: { colorScheme: "dark" | "light" }) => void,
@@ -33,4 +38,28 @@ orca.on(
   "theme",
   ({ colorScheme }) => (document.documentElement.dataset.mode = colorScheme),
 );
+type Typography = {
+  cssFontFamily: string;
+  fontFamily: string;
+  fontSize: number;
+  fontWeight: string;
+  lineHeight: number;
+};
+function typography(t: Typography) {
+  const s = document.documentElement.style;
+  s.fontFamily = (t.cssFontFamily || t.fontFamily) + ", system-ui, sans-serif";
+  s.fontSize = t.fontSize + "px";
+  s.fontWeight = t.fontWeight;
+  if (t.lineHeight > 0)
+    s.lineHeight = String(
+      t.lineHeight > 4 ? t.lineHeight / t.fontSize : t.lineHeight,
+    );
+}
+if (orca.host?.has("editor.readTypography")) {
+  orca.on("editor.typography.changed", typography);
+  orca.host
+    .call("editor.readTypography", {})
+    .then(typography)
+    .catch(() => {});
+}
 mount(OrcaHostBridge, "orca");

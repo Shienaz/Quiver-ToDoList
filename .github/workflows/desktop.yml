@@ -1,0 +1,41 @@
+name: Desktop bundles
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --global pnpm@12.29.0
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @quiver/desktop build
+      - working-directory: apps/desktop
+        run: |
+          rustup default stable
+          cargo test --manifest-path src-tauri/Cargo.toml --locked
+          mkdir -p out
+          if [ "$RUNNER_OS" = Linux ]; then
+            pnpm exec tauri build --bundles deb
+            cp src-tauri/target/release/bundle/deb/*.deb out/
+          else
+            pnpm exec tauri build --bundles app
+            ditto -c -k --keepParent src-tauri/target/release/bundle/macos/Quiver.app "out/Quiver_$(node -p "require('./src-tauri/tauri.conf.json').version")_macOS_$(uname -m).zip"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quiver-${{ matrix.os }}
+          path: apps/desktop/out/*
+          if-no-files-found: error

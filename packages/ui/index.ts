@@ -1,3 +1,5 @@
+import { calendar, datePicker, localDay, remaining } from "./calendar";
+
 import {
   Store,
   groups,
@@ -22,7 +24,7 @@ export function mount(host: HostBridge, name: string) {
     return n;
   };
   const toolbar = el("header"),
-    quick = el("input"),
+    month = el("section"),
     list = el("main"),
     info = el("aside"),
     dialog = el("dialog");
@@ -62,7 +64,7 @@ export function mount(host: HostBridge, name: string) {
     count = el("small"),
     nav = el("nav"),
     tools = el("div"),
-    entry = el("div"),
+    entry = btn("添加任务", () => create()),
     search = input("搜索任务、备注、标签或工作区"),
     menu = el("div"),
     notice = el("output");
@@ -78,7 +80,7 @@ export function mount(host: HostBridge, name: string) {
     if (search.hidden) {
       search.value = "";
       render();
-      quick.focus();
+      entry.focus();
     } else search.focus();
   }
   document.addEventListener("keydown", (e) => {
@@ -109,17 +111,34 @@ export function mount(host: HostBridge, name: string) {
       undo ? 5500 : 2000,
     );
   }
-  entry.append(
-    icon("plus"),
-    quick,
-    action("enter", "添加任务", () => {
-      quick.focus();
-      quick.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
-    }),
+  entry.prepend(icon("plus"));
+  entry.disabled = true;
+  month.className = "calendar";
+  const draw = calendar(
+    month,
+    edit,
+    (d) => create(null, d),
+    (day, items) => {
+      const close = btn("关闭", () => dialog.close());
+      dialog.replaceChildren(
+        el("h3", day + " · " + items.length + " 项待办"),
+        ...items.map((t) => {
+          const b = btn(t.title, () => {
+            dialog.close();
+            edit(t);
+          });
+          b.className = "pick";
+          return b;
+        }),
+        close,
+      );
+      dialog.showModal();
+    },
   );
   toolbar.append(brand, count, tools);
   document.body.append(
     toolbar,
+    month,
     entry,
     nav,
     search,
@@ -156,7 +175,8 @@ export function mount(host: HostBridge, name: string) {
     form.append(
       el("h3", title),
       ...fields.map((f) => {
-        if (f instanceof HTMLLabelElement) return f;
+        if (f instanceof HTMLLabelElement || f instanceof HTMLFieldSetElement)
+          return f;
         const label = el(
           "label",
           f.title || ("placeholder" in f ? String(f.placeholder) : "工作区"),
@@ -167,6 +187,10 @@ export function mount(host: HostBridge, name: string) {
       actions,
     );
     dialog.replaceChildren(form);
+    form.onkeydown = (e) => {
+      if (e.key === "Enter" && e.target instanceof HTMLInputElement)
+        e.preventDefault();
+    };
     form.onsubmit = (e) => {
       e.preventDefault();
       ok.disabled = true;
@@ -193,13 +217,22 @@ export function mount(host: HostBridge, name: string) {
     filter = false,
     soon = false;
   const folded = new Map<string, boolean>();
-  function edit(i: Task) {
+  function create(
+    workspaceId: string | null = null,
+    date: string | null = null,
+  ) {
+    if (!data || dialog.open) return;
+    edit({ ...capture("新任务", workspaceId), title: "", dueAt: date }, true);
+  }
+  function edit(i: Task, creating = false) {
     const title = input("标题", i.title),
       notes = el("textarea"),
-      due = input("DDL · YYYY-MM-DD 或 ISO 时间", i.dueAt ?? ""),
+      due = datePicker(i.dueAt),
       tags = input("标签 · 逗号分隔", i.tags.join(", ")),
       ws = el("select"),
       flag = input("冷却期可做");
+    title.required = true;
+    title.pattern = ".*\\S.*";
     flag.type = "checkbox";
     flag.checked = i.cooldownFriendly;
     const label = el("label", "冷却期可做 ");
@@ -209,27 +242,42 @@ export function mount(host: HostBridge, name: string) {
     for (const { w } of groups(data))
       ws.add(
         new Option(
-          w?.name ?? "Inbox",
+          w?.name ?? "待办区",
           w?.id ?? "",
           false,
           w?.id === i.workspaceId,
         ),
       );
-    modal("编辑任务", [title, notes, due, tags, label, ws], () =>
-      save({
-        ...i,
-        title: title.value.trim(),
-        notes: notes.value,
-        dueAt: due.value || null,
-        tags: tags.value
-          .split(/[,，]/)
-          .map((t) => t.trim())
-          .filter(Boolean),
-        cooldownFriendly: flag.checked,
-        workspaceId: ws.value || null,
-        status: i.status === "inbox" && ws.value ? "todo" : i.status,
-      }),
+    modal(
+      creating ? "添加任务" : "编辑任务",
+      [title, due.group, ws, notes, tags, label],
+      async () => {
+        const task = {
+          ...i,
+          title: title.value.trim(),
+          notes: notes.value,
+          dueAt: due.value(),
+          tags: tags.value
+            .split(/[,，]/)
+            .map((t) => t.trim())
+            .filter(Boolean),
+          cooldownFriendly: flag.checked,
+          workspaceId: ws.value || null,
+          status:
+            i.status === "inbox" || i.status === "todo"
+              ? ws.value
+                ? ("todo" as const)
+                : ("inbox" as const)
+              : i.status,
+        };
+        if (creating) {
+          await store.save({ ...task, lastModifiedBy: name });
+          folded.set(ws.value, false);
+          notify("已添加任务");
+        } else await save(task);
+      },
     );
+    title.focus();
   }
   async function save(i: Task) {
     await store.save(touch(i, name));
@@ -258,14 +306,24 @@ export function mount(host: HostBridge, name: string) {
         due = el(
           "time",
           d === today()
-            ? "今天"
+            ? d.slice(5).replace("-", "/")
             : d.slice(0, 4) === today().slice(0, 4)
               ? d.slice(5).replace("-", "/")
               : d,
         );
       due.title = i.dueAt;
       due.prepend(icon("calendar"));
-      if (d < today() && i.status !== "done") due.className = "late";
+      const left = remaining(d);
+      due.append(
+        " · " +
+          (left < 0
+            ? "逾期 " + -left + " 天"
+            : left === 0
+              ? "今天截止"
+              : "剩 " + left + " 天"),
+      );
+      if (left <= 10 && !["done", "archived"].includes(i.status))
+        due.className = left < 0 ? "late" : "urgent";
       meta.append(due);
     }
     for (const tag of i.tags)
@@ -300,6 +358,8 @@ export function mount(host: HostBridge, name: string) {
   }
   function render() {
     if (!data) return;
+    entry.disabled = false;
+    draw(data.items);
     const q = search.value.trim().toLowerCase();
     const todo = data.items.filter(
       (i) => !i.deletedAt && !["done", "archived"].includes(i.status),
@@ -352,7 +412,7 @@ export function mount(host: HostBridge, name: string) {
       for (const { w, items } of groups(data, active)) {
         const key = w?.id ?? "",
           current = key === active,
-          name = w?.name ?? "收件箱",
+          name = w?.name ?? "待办区",
           visible = rows(items, name);
         if (!visible.length && (filter || (q && !match(name)))) continue;
         const n = el("details"),
@@ -374,10 +434,7 @@ export function mount(host: HostBridge, name: string) {
         if (current) s.insertBefore(el("em", "当前"), s.lastChild);
         n.append(s, ...visible.map(row));
         if (!visible.length) {
-          const add = btn(w ? "添加任务" : "记下第一件事", () => {
-            quick.value = w ? "@" + w.name + " " : "";
-            quick.focus();
-          });
+          const add = btn(w ? "在此添加任务" : "在此添加待办", () => create(w?.id));
           add.prepend(icon("plus"));
           add.className = "add";
           n.append(add);
@@ -414,12 +471,18 @@ export function mount(host: HostBridge, name: string) {
     }
     list.scrollTop = scroll;
   }
-  function today() {
-    return new Date().toLocaleDateString("sv-SE");
+  const today = () => localDay();
+  let dateStamp = today()+" "+new Date().getTimezoneOffset();
+  function checkDate() {
+    const stamp = today() + " " + new Date().getTimezoneOffset();
+    if (dateStamp !== stamp) {
+      dateStamp = stamp;
+      render();
+    }
   }
-  function localDay(d: string) {
-    return d.length === 10 ? d : new Date(d).toLocaleDateString("sv-SE");
-  }
+  setInterval(checkDate, 1000);
+  window.addEventListener("focus", checkDate);
+  document.addEventListener("visibilitychange", checkDate);
   let running = false,
     pending = false;
   async function refresh() {
@@ -468,51 +531,6 @@ export function mount(host: HostBridge, name: string) {
       }
     }
   }
-  quick.placeholder = "添加待办，回车保存";
-  quick.title = "@工作区  !today  !3d  #cooldown";
-  quick.setAttribute("aria-label", "快速添加待办");
-  quick.onkeydown = async (e) => {
-    if (
-      !data ||
-      quick.disabled ||
-      e.key !== "Enter" ||
-      e.isComposing ||
-      !quick.value.trim()
-    )
-      return;
-    try {
-      let value = quick.value;
-      const w = [...data.workspaces]
-        .sort((a, b) => b.name.length - a.name.length)
-        .find((w) => !w.deletedAt && value.includes("@" + w.name));
-      if (w) value = value.replace("@" + w.name, "");
-      const tags: string[] = [];
-      let dueAt: string | null = null;
-      value = value
-        .replace(/(^|\s)#(\S+)/g, (_, a, t) => {
-          tags.push(t === "cooldown" ? "cooldown-friendly" : t);
-          return a;
-        })
-        .replace(/(^|\s)!(today|\d+d|\d{4}-\d\d-\d\d)(?=\s|$)/, (_, a, t) => {
-          const date = new Date();
-          date.setDate(date.getDate() + (parseInt(t) || 0));
-          dueAt = t.includes("-") ? t : date.toLocaleDateString("sv-SE");
-          return a;
-        });
-      quick.disabled = true;
-      await store.save({ ...capture(value, w?.id), tags, dueAt });
-      quick.value = "";
-      folded.set(w?.id ?? "", false);
-      if (byDate || filter || search.value)
-        notify(w ? "已添加到 " + w.name : "已添加到收件箱");
-      await refresh();
-    } catch (e) {
-      error(e);
-    } finally {
-      quick.disabled = false;
-      quick.focus();
-    }
-  };
   function download(md: boolean) {
     const a = el("a");
     a.href = URL.createObjectURL(
@@ -601,8 +619,7 @@ export function mount(host: HostBridge, name: string) {
     tools.append(pin);
   }
   tools.append(more);
-  quick.id = "inbox";
-  quick.focus();
+  entry.id = "add-task";
   host.storage
     .watch(() => refresh().catch(error))
     .then(() => refresh())
