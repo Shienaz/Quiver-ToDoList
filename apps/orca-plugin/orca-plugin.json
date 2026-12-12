@@ -1,0 +1,31 @@
+{
+  "manifestVersion": 2,
+  "id": "quiver-todo",
+  "name": "Quiver Todo",
+  "version": "0.1.0",
+  "description": "Local-first workspace tasks",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "dist/worker.js",
+  "contributes": {
+    "panels": [
+      {
+        "id": "quiver-todo",
+        "title": "Quiver",
+        "icon": "blocks",
+        "entry": "panel/index.html"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "workspace:read"
+    }
+  ]
+}

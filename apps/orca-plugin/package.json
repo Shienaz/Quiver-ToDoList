@@ -1,0 +1,12 @@
+{
+  "name": "@quiver/orca-plugin",
+  "private": true,
+  "dependencies": {
+    "@quiver/core": "workspace:*",
+    "@quiver/ui": "workspace:*"
+  },
+  "scripts": {
+    "build": "esbuild src/panel.ts --bundle --outfile=panel/panel.js && esbuild src/worker.ts --bundle --platform=node --format=esm --outfile=dist/worker.js"
+  },
+  "type": "module"
+}

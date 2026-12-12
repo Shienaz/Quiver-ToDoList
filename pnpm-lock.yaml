@@ -24,6 +24,15 @@ importers:
         specifier: ^5.9.0
         version: 5.9.3
 
+  apps/orca-plugin:
+    dependencies:
+      '@quiver/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@quiver/ui':
+        specifier: workspace:*
+        version: link:../../packages/ui
+
   packages/core:
     dependencies:
       chokidar:
