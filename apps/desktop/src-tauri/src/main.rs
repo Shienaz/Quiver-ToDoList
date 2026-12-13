@@ -122,6 +122,15 @@ fn perform(a: &AppHandle, s: &mut State, op: &str, p: &str, v: &str) -> ResultQ<
     Ok(Value::Null)
 }
 #[tauri::command]
+async fn pick_folder(window: tauri::WebviewWindow) -> Option<String> {
+    rfd::AsyncFileDialog::new()
+        .set_parent(&window)
+        .pick_folder()
+        .await
+        .map(|folder| folder.path().to_string_lossy().into_owned())
+}
+
+#[tauri::command]
 fn local(
     app: AppHandle,
     state: tauri::State<Mutex<State>>,
@@ -209,7 +218,7 @@ fn main() {
                 let _ = w.hide();
             }
         })
-        .invoke_handler(tauri::generate_handler![local])
+        .invoke_handler(tauri::generate_handler![local, pick_folder])
         .run(tauri::generate_context!())
         .expect("Quiver startup")
 }

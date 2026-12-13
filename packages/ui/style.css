@@ -44,10 +44,10 @@
 body {
   max-width: 680px;
   margin: auto;
-  padding: 14px;
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 7px;
   height: 100dvh;
   overflow-y: auto;
   position: relative;
@@ -118,7 +118,7 @@ header {
 }
 strong {
   gap: 7px;
-  font-size: 1.38rem;
+  font-size: 1.2rem;
   letter-spacing: -0.5px;
 }
 strong svg {
@@ -131,7 +131,6 @@ small,
 aside,
 em,
 .emptyToggle,
-.add,
 article section button:not(.task) {
   font-size: 0.88rem;
   color: var(--quiver-muted);
@@ -165,7 +164,7 @@ button.entry,
 button.entry {
   background: light-dark(#e8e8e8, #fafafa);
   color: #151515;
-  height: 43px;
+  height: 36px;
   flex: none;
   border-radius: 11px;
   letter-spacing: 0.035em;
@@ -208,8 +207,8 @@ nav {
 nav button {
   position: relative;
   color: var(--quiver-muted);
-  padding: 6px 7px 10px;
-  height: 38px;
+  padding: 4px 6px 6px;
+  height: 32px;
   font-size: 0.96rem;
   white-space: nowrap;
 }
@@ -249,7 +248,7 @@ details + details {
 }
 summary {
   border-radius: 7px;
-  padding: 9px 8px 9px 4px;
+  padding: 5px 6px 5px 3px;
   gap: 7px;
   font-weight: 600;
   list-style: none;
@@ -278,7 +277,7 @@ summary small {
   text-align: center;
   padding: 1px 4px;
 }
-.active summary {
+.active > summary {
   background: var(--tint);
 }
 em {
@@ -288,25 +287,19 @@ em {
   font-style: normal;
   white-space: nowrap;
 }
-.active summary svg,
+.active > summary svg,
 em,
-.active small {
+.active > summary small {
   color: var(--ink);
 }
 .emptyToggle {
   margin: 10px auto;
   display: flex;
 }
-.add {
-  margin: 0 0 0 21px;
-}
-.add svg {
-  width: 14px;
-}
 article {
-  gap: 9px;
-  border-radius: 8px;
-  padding: 9px 4px 9px 24px;
+  gap: 7px;
+  border-radius: 7px;
+  padding: 6px 3px 6px 12px;
   align-items: flex-start;
 }
 article section {
@@ -328,10 +321,10 @@ article section button {
   color: var(--ink);
 }
 article section small {
-  flex-wrap: wrap;
-  gap: 4px 8px;
-  overflow-wrap: anywhere;
-  margin-top: 4px;
+  gap: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  font-size: 0.81rem;
 }
 time {
   gap: 4px;
@@ -390,14 +383,14 @@ article > button svg {
   width: 15px;
 }
 @media (hover: hover) {
-  article:not(:hover, :focus-within) > button {
+  article:not(.deleted, :hover, :focus-within) > button {
     opacity: 0;
   }
 }
 p {
   text-align: center;
   color: var(--quiver-muted);
-  margin-top: 15vh;
+  margin-top: min(12vh, 48px);
 }
 p svg {
   width: 32px;
@@ -461,7 +454,7 @@ dialog::backdrop {
 }
 form {
   display: grid;
-  gap: 14px;
+  gap: 9px;
   grid-template-columns: minmax(0, 1fr);
 }
 label {
@@ -516,7 +509,7 @@ footer button {
     padding: 5px;
   }
   nav button:not(:last-child) svg,
-  header small {
+  header strong svg {
     display: none;
   }
 }
@@ -540,10 +533,33 @@ article section button:not(.task) {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.active summary span {
+.active > summary span {
+  display: -webkit-box;
   white-space: normal;
   overflow-wrap: anywhere;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
 }
+@media (max-width: 324px) {
+  .active > summary {
+    gap: 4px;
+  }
+  .active > summary > svg:nth-child(2) {
+    display: none;
+  }
+  .active > summary span {
+    font-size: 0.91rem;
+  }
+}
+main[aria-busy] {
+  cursor: progress;
+}
+main[aria-busy]:empty::before {
+  content: "正在读取…";
+  font-size: 0.85rem;
+  color: var(--quiver-muted);
+}
+
 .menu {
   max-height: calc(100dvh - 55px);
   overflow: auto;
@@ -556,19 +572,19 @@ article section button:not(.task) {
   background: color-mix(in srgb, var(--quiver-text) 3.5%, var(--quiver-bg));
   border: 1px solid color-mix(in srgb, var(--quiver-border) 70%, transparent);
   border-radius: 15px;
-  padding: 9px 8px 11px;
+  padding: 5px 6px 7px;
   font-variant-numeric: tabular-nums;
 }
 .month {
   display: flex;
   align-items: center;
   gap: 3px;
-  margin: 0 1px 8px 6px;
+  margin: 0 0 4px 3px;
 }
 .month strong {
   margin-right: auto;
-  gap: 9px;
-  font-size: 1.2rem;
+  gap: 5px;
+  font-size: 1.05rem;
   letter-spacing: 0;
 }
 .month small {
@@ -577,22 +593,26 @@ article section button:not(.task) {
   color: var(--quiver-muted);
 }
 .month button {
-  min-width: 27px;
+  min-width: 25px;
   height: 28px;
   padding: 0 6px;
   font-size: 0.87rem;
 }
-.month .today {
-  color: var(--brand);
-  background: var(--tint);
-  padding: 0 10px;
-  border-radius: 8px;
+.month .step {
+  font: 20px/1 system-ui;
 }
-.month svg {
-  width: 15px;
-  height: 15px;
+.month button[aria-pressed="true"] {
+  background: var(--cta);
+  color: var(--quiver-bg);
+  font-weight: 700;
 }
-.month button:hover {
+.month .step + button[aria-pressed] {
+  margin-left: 4px;
+}
+.month:has(+ [hidden]) {
+  margin-bottom: 0;
+}
+.month button:not([aria-pressed="true"]):hover {
   background: var(--quiver-border);
 }
 .dates {
@@ -677,7 +697,7 @@ article section button:not(.task) {
 }
 time.urgent,
 time.late {
-  padding: 2px 6px;
+  padding: 0 5px;
   border-radius: 5px;
   font-weight: 650;
 }
@@ -742,5 +762,201 @@ dialog {
   }
   .month {
     margin-bottom: 4px;
+  }
+}
+
+body[data-host="orca"] article {
+  padding-block: 4px;
+}
+body[data-host="orca"] {
+  gap: 6px;
+}
+body:has(input[type="search"]:not([hidden])) .tools button:first-child {
+  background: var(--tint);
+}
+.tools button:first-child {
+  color: var(--brand);
+}
+article,
+button,
+input[type="checkbox"],
+summary {
+  transition:
+    background-color 0.14s,
+    opacity 0.14s;
+}
+article.linked,
+.near {
+  background: var(--soft);
+  color: var(--ink);
+}
+article.linked {
+  box-shadow: inset 2px 0 var(--ink);
+}
+article small span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+article time {
+  flex: none;
+}
+article.deleted section {
+  overflow-wrap: anywhere;
+}
+article.deleted button {
+  flex: none;
+}
+.task span {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.task svg {
+  width: 14px;
+  color: var(--quiver-muted);
+}
+.rank {
+  font-size: 0.75rem;
+  margin-top: 2px;
+  line-height: 18px;
+  min-width: 19px;
+  text-align: center;
+  border-radius: 5px;
+}
+.rank.high {
+  font-weight: 700;
+  color: var(--ink);
+  background: var(--tint);
+}
+.rank.urgent {
+  padding-inline: 4px;
+  background: var(--cta);
+  color: var(--quiver-bg);
+}
+
+summary button {
+  padding: 1px 4px;
+  color: var(--quiver-muted);
+}
+.completed {
+  margin: 0;
+}
+.completed summary,
+form summary {
+  color: var(--quiver-muted);
+  font-size: 0.87rem;
+  font-weight: 400;
+}
+.completed summary {
+  padding-left: 12px;
+}
+.completed summary:before,
+form summary:before {
+  content: "＋";
+}
+.completed[open] summary:before,
+form details[open] summary:before {
+  content: "−";
+}
+form details {
+  margin: 0;
+}
+form details label {
+  display: block;
+  margin-top: 6px;
+}
+.pair {
+  grid-template-columns: minmax(0, 1fr) 36%;
+}
+.pair label {
+  min-width: 0;
+}
+form footer {
+  position: sticky;
+  bottom: 0;
+  background: var(--quiver-bg);
+}
+form aside {
+  font-size: 0.86rem;
+}
+.dates button,
+time,
+header small,
+.month small,
+summary small {
+  font-family: system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.dates button {
+  font-size: 0.87rem;
+}
+.dates button.overdue b {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.dates button[data-badge]:after {
+  content: attr(data-badge);
+  position: absolute;
+  right: -4px;
+  top: -2px;
+  min-width: 13px;
+  line-height: 13px;
+  font-size: 10px;
+  border: 1px solid var(--quiver-border);
+  border-radius: 9px;
+  background: var(--quiver-bg);
+  color: var(--ink);
+}
+@media (max-width: 350px) {
+  body {
+    padding-inline: 8px;
+  }
+  header {
+    gap: 5px;
+  }
+  header small {
+    padding-left: 5px;
+    font-size: 0.76rem;
+  }
+  .month {
+    gap: 1px;
+  }
+  .month button {
+    padding-inline: 4px;
+  }
+  .month strong {
+    gap: 3px;
+    font-size: 0.96rem;
+  }
+  .month small {
+    font-size: 0.77rem;
+  }
+  .tools button {
+    width: 27px;
+  }
+  article {
+    padding-left: 5px;
+    gap: 5px;
+  }
+}
+@media (max-height: 550px) {
+  body,
+  body[data-host="orca"] {
+    gap: 4px;
+    padding-block: 5px;
+  }
+  dialog {
+    padding: 10px;
+  }
+  form {
+    gap: 6px;
+  }
+  form select,
+  form input {
+    padding: 5px;
+  }
+  .dates {
+    --day: min(100%, 24px);
   }
 }

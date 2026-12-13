@@ -27,6 +27,7 @@ mount(
     },
     settings: () => call("settings"),
     configure: (root, key) => call("configure", root, key),
+    pickFolder: () => core.invoke("pick_folder", {}),
     pin: () => call("pin"),
   },
   "desktop",

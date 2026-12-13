@@ -146,6 +146,7 @@ export interface HostBridge {
     active?: string;
   }>;
   open?(id: string): Promise<void>;
+  pickFolder?(): Promise<string | null>;
   pin?(): Promise<boolean>;
 }
 export const capture = (title: string, workspaceId: string | null = null) =>

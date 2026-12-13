@@ -91,7 +91,9 @@ export function calendar(
   add: (day: string) => void,
   choose: (day: string, items: Task[]) => void,
 ) {
-  let offset = 0,
+  type Mode = "week" | "month" | "closed";
+  let mode: Mode = "week",
+    anchor: Date | undefined,
     items: Task[] = [];
   const head = document.createElement("div"),
     grid = document.createElement("div"),
@@ -99,107 +101,170 @@ export function calendar(
   head.className = "month";
   grid.className = "dates";
   tip.className = "preview";
-  tip.hidden = true;
   tip.role = "tooltip";
   root.append(head, grid, tip);
-  function draw(tasks: Task[] = items) {
+  const shift = (d: Date, days: number) =>
+    new Date(d.getFullYear(), d.getMonth(), d.getDate() + days);
+  function draw(tasks: Task[] = items, focusDay = false) {
     items = tasks;
     const now = new Date(),
-      first = new Date(now.getFullYear(), now.getMonth() + offset, 1),
-      y = first.getFullYear(),
-      m = first.getMonth() + 1;
+      cursor = anchor ?? now,
+      week = mode === "week",
+      y = cursor.getFullYear(),
+      m = cursor.getMonth(),
+      start = week
+        ? shift(cursor, -((cursor.getDay() + 6) % 7))
+        : new Date(y, m, 1),
+      length = week ? 7 : daysIn(y, m + 1);
     const title = document.createElement("strong");
-    title.textContent = m + " 月";
+    const end = shift(start, length - 1);
+    title.textContent =
+      week && start.getMonth() !== end.getMonth()
+        ? start.getMonth() + 1 + "/" + (end.getMonth() + 1) + " 月"
+        : m + 1 + " 月";
     const year = document.createElement("small");
     year.textContent = String(y);
+    if (week && start.getMonth() !== end.getMonth()) year.hidden = true;
     title.append(year);
-    const prev = control("‹", () => {
-        offset--;
-        draw();
-      }),
-      next = control("›", () => {
-        offset++;
-        draw();
-      }),
-      back = control("今天", () => {
-        offset = 0;
-        draw();
-      });
-    back.className = "today";
-    for (const [button, d] of [
-      [prev, "M15 5l-7 7 7 7"],
-      [next, "M9 5l7 7-7 7"],
-    ] as const) {
-      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-      svg.setAttribute("viewBox", "0 0 24 24");
-      svg.setAttribute("aria-hidden", "true");
-      const path = document.createElementNS(svg.namespaceURI, "path");
-      path.setAttribute("d", d);
-      svg.append(path);
-      button.replaceChildren(svg);
-    }
-    prev.setAttribute("aria-label", "上个月");
-    next.setAttribute("aria-label", "下个月");
-    head.replaceChildren(title, prev, back, next);
-    const days = new Map<string, Task[]>();
-    for (const t of items) {
-      if (
-        !t.dueAt ||
-        t.deletedAt ||
-        t.status === "done" ||
-        t.status === "archived"
-      )
-        continue;
-      const d = localDay(t.dueAt);
-      const list = days.get(d) ?? [];
-      list.push(t);
-      days.set(d, list);
-    }
+    head.replaceChildren(title);
     tip.hidden = true;
     grid.replaceChildren();
+    grid.hidden = mode === "closed";
+    const button = (text: string, label: string, fn: () => void) => {
+      const b = control(text, () => {
+        fn();
+        draw();
+        head
+          .querySelector<HTMLButtonElement>(
+            grid.hidden
+              ? "button:not([hidden])"
+              : '[aria-label="' + label + '"]',
+          )
+          ?.focus();
+      });
+      b.title = label;
+      b.setAttribute("aria-label", label);
+      head.append(b);
+      return b;
+    };
+    if (!grid.hidden) {
+      const move = (delta: number) => {
+        if (week) anchor = shift(cursor, 7 * delta);
+        else {
+          const next = new Date(y, m + delta, 1);
+          next.setDate(
+            Math.min(
+              cursor.getDate(),
+              daysIn(next.getFullYear(), next.getMonth() + 1),
+            ),
+          );
+          anchor = next;
+        }
+      };
+      button("‹", week ? "上周" : "上个月", () => move(-1)).className = "step";
+      button("今天", "回到今天", () => {
+        anchor = undefined;
+      });
+      button("›", week ? "下周" : "下个月", () => move(1)).className = "step";
+    }
+    for (const [key, text, label] of [
+      ["week", "周", "周视图"],
+      ["month", "月", "月视图"],
+      ["closed", "−", "折叠日历"],
+    ] as const) {
+      const b = button(text, label, () => {
+        mode = key;
+      });
+      b.setAttribute("aria-pressed", String(mode === key));
+      if (key === "closed" && grid.hidden) b.hidden = true;
+    }
+    if (grid.hidden) return;
+    const days = new Map<string, Task[]>();
+    for (const task of items) {
+      if (!task.dueAt || task.deletedAt || task.status === "archived") continue;
+      const date = localDay(task.dueAt);
+      const group = days.get(date) ?? [];
+      group.push(task);
+      days.set(date, group);
+    }
     for (const text of "一二三四五六日") {
       const w = document.createElement("span");
       w.textContent = text;
       grid.append(w);
     }
-    for (let i = 0; i < (first.getDay() + 6) % 7; i++)
+    for (let i = 0; i < (start.getDay() + 6) % 7; i++)
       grid.append(document.createElement("i"));
-    for (let n = 1; n <= daysIn(y, m); n++) {
-      const date = localDay(new Date(y, m - 1, n)),
-        due = days.get(date) ?? [];
-      const b = control(String(n), () => {
+    for (let i = 0; i < length; i++) {
+      const day = shift(start, i),
+        date = localDay(day),
+        all = days.get(date) ?? [],
+        due = all.filter((t) => t.status !== "done"),
+        done = all.length - due.length,
+        late = due.length > 0 && date < localDay(now);
+      const b = control("", () => {
         tip.hidden = true;
         if (!due.length) add(date);
         else if (due.length === 1) open(due[0]);
         else choose(date, due);
       });
       const number = document.createElement("b");
-      number.textContent = String(n);
-      b.replaceChildren(number);
+      number.textContent = String(day.getDate());
+      b.append(number);
       b.dataset.date = date;
+      b.tabIndex = date === localDay(cursor) ? 0 : -1;
+      b.onkeydown = (e) => {
+        const delta: Record<string, number> = {
+          ArrowLeft: -1,
+          ArrowRight: 1,
+          ArrowUp: -7,
+          ArrowDown: 7,
+        };
+        if (!delta[e.key]) return;
+        e.preventDefault();
+        anchor = shift(day, delta[e.key]);
+        draw(items, true);
+      };
+      b.onfocus = () => {
+        for (const cell of grid.querySelectorAll("button"))
+          cell.tabIndex = cell === b ? 0 : -1;
+      };
+      if (date === localDay(now)) b.setAttribute("aria-current", "date");
+      const summary =
+        (late ? "逾期 " : "待办 ") + due.length + " · 已完成 " + done;
       b.setAttribute(
         "aria-label",
         date +
+          " · " +
+          summary +
           (due.length
             ? " · " + due.map((t) => t.title).join("、")
-            : " 添加任务"),
+            : " · 添加任务"),
       );
-      if (date === localDay(now)) b.setAttribute("aria-current", "date");
-      if (due.length) {
-        b.className = "deadline";
-        b.onfocus = b.onmouseenter = () => {
-          tip.textContent = due
-            .map(
+      if (all.length) {
+        if (due.length) b.className = "deadline";
+        if (late) b.classList.add("overdue");
+        if (done || due.length > 1)
+          b.dataset.badge =
+            due.length > 1 ? (due.length > 9 ? "9+" : String(due.length)) : "✓";
+        const preview = () => {
+          tip.textContent = [
+            summary,
+            ...all.map(
               (t) =>
-                "• " + t.title + (t.notes ? "  " + t.notes.split("\n")[0] : ""),
-            )
-            .join("\n");
+                (t.status === "done" ? "✓ " : "• ") +
+                t.title +
+                (t.notes ? "  " + t.notes.split("\n")[0] : ""),
+            ),
+          ].join("\n");
           tip.hidden = false;
           tip.style.top = b.offsetTop + b.offsetHeight + 3 + "px";
         };
+        b.addEventListener("focus", preview);
+        b.onmouseenter = preview;
         b.onblur = b.onmouseleave = () => (tip.hidden = true);
       }
       grid.append(b);
+      if (focusDay && !b.tabIndex) b.focus();
     }
   }
   return draw;
