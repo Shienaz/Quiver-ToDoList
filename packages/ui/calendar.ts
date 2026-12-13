@@ -137,7 +137,7 @@ export function calendar(
         "日";
       const weekday = document.createElement("small");
       weekday.textContent = "周" + "日一二三四五六"[now.getDay()];
-      title.append(today, weekday);
+      title.replaceChildren(today, weekday);
     } else title.append(year);
     head.replaceChildren(title);
     tip.hidden = true;

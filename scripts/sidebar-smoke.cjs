@@ -139,7 +139,7 @@ const { chromium } = require("playwright-core");
     await p.click("[aria-label=下周]");
     await p.click("[aria-label=折叠日历]");
     expect.equal(await p.innerText(".month time"), "2026年12月12日");
-    expect.equal(await p.innerText(".month small"), "周六");
+    expect.equal(await p.textContent(".month strong"), "2026年12月12日周六");
     expect.ok(
       await p.locator(".month").evaluate((n) => n.scrollWidth <= n.clientWidth),
     );
