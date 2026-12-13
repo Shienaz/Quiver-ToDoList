@@ -125,7 +125,20 @@ export function calendar(
     const year = document.createElement("small");
     year.textContent = String(y);
     if (week && start.getMonth() !== end.getMonth()) year.hidden = true;
-    title.append(year);
+    if (mode === "closed") {
+      const today = document.createElement("time");
+      today.dateTime = localDay(now);
+      today.textContent =
+        now.getFullYear() +
+        "年" +
+        (now.getMonth() + 1) +
+        "月" +
+        now.getDate() +
+        "日";
+      const weekday = document.createElement("small");
+      weekday.textContent = "周" + "日一二三四五六"[now.getDay()];
+      title.append(today, weekday);
+    } else title.append(year);
     head.replaceChildren(title);
     tip.hidden = true;
     grid.replaceChildren();

@@ -12,7 +12,10 @@
   --danger: #111;
   font-family: var(
     --orca-ui-font-family,
-    var(--orca-font-family, "LXGW WenKai", "霞鹜文楷", system-ui, sans-serif)
+    var(
+      --font-sans,
+      var(--orca-font-family, "LXGW WenKai", "霞鹜文楷", system-ui, sans-serif)
+    )
   );
   font-size: var(--orca-ui-font-size, 15px);
   line-height: 1.45;
@@ -22,6 +25,27 @@
   --tint: color-mix(in srgb, var(--brand) 10%, var(--quiver-bg));
   color: var(--quiver-text);
   background: var(--quiver-bg);
+}
+/* Match Orca's panel baseline without inheriting editor zoom. */
+:root:has(body[data-host="orca"]) {
+  font-size: var(--orca-ui-font-size, 14px);
+}
+body[data-host="orca"] :is(main > details > summary, .task, nav button) {
+  font-size: 0.93rem;
+}
+body[data-host="orca"]
+  :is(.rank, article section small, header small, .month small) {
+  font-size: 0.86rem;
+}
+body[data-host="orca"] :is(header strong, .entry) {
+  font-size: 1rem;
+}
+body[data-host="orca"] .dates button {
+  font-size: 0.93rem;
+}
+.month time {
+  font-family: inherit;
+  white-space: nowrap;
 }
 :root[data-mode="dark"] {
   color-scheme: dark;

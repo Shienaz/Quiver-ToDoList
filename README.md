@@ -26,7 +26,9 @@ Quiver-ToDoList/
     └── web-workbench/ # Cloud personal workbench & PWA
 ```
 
-## 0.4.1 Beta
+## 0.1.4 Beta
+
+This release follows 0.4.1-beta and returns to the 0.1.x version sequence. The collapsed calendar shows today’s local date and weekday even when browsing other months. The Orca sidebar uses the host UI font and a 14 px base size.
 
 The sidebar opens on the current week. Switch to month view or collapse the calendar, and use arrow keys to move across dates. Underlined deadlines are overdue. Hover or focus a date for counts and matching rows. The near-deadline view and row highlights include overdue tasks and all local dates through today plus `ddlSoonDays` (default 3).
 
@@ -57,6 +59,6 @@ pnpm --filter @quiver/desktop dev
 Update the version in `apps/orca-plugin/orca-plugin.json`, commit and push the source. Run `pnpm release:orca` for a local rehearsal. Run `pnpm release:orca --publish` to build and validate the isolated plugin tree and push the release branch and version tag atomically to origin. The first release has no source branch parent. Subsequent releases retain plugin history. Create a GitHub prerelease from the tag for beta builds.
 ## Desktop · Windows, macOS, Linux
 
-[Download 0.4.1 Beta](https://github.com/Shienaz/Quiver-ToDoList/releases/tag/v0.4.1-beta) for Windows x64 (WebView2), macOS on Intel and Apple silicon, or Debian/Ubuntu amd64. The sidebar uses the host UI font when exposed, falling back to locally installed LXGW WenKai and system fonts. No font is bundled. The binaries are unsigned. Press Alt+Shift+Q to capture a task. Close hides the window. Exit from the tray menu.
+[Download 0.1.4 Beta](https://github.com/Shienaz/Quiver-ToDoList/releases/tag/v0.1.4-beta) for Windows x64 (WebView2), macOS on Intel and Apple silicon, or Debian/Ubuntu amd64. The sidebar uses the host UI font when exposed, falling back to locally installed LXGW WenKai and system fonts. No font is bundled. The binaries are unsigned. Press Alt+Shift+Q to capture a task. Close hides the window. Exit from the tray menu.
 
 Build with `pnpm --filter @quiver/desktop bundle` on Windows. Run `node scripts/sidebar-smoke.cjs` with Chrome installed for the isolated sidebar interaction test.

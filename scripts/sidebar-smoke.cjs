@@ -71,6 +71,27 @@ const { chromium } = require("playwright-core");
     await p.evaluate(() =>
       document.documentElement.style.removeProperty("--orca-ui-font-family"),
     );
+    const rootSize = (page) =>
+      page.locator("html").evaluate((n) => getComputedStyle(n).fontSize);
+    expect.equal(await rootSize(p), "14px");
+    await p.evaluate(() => {
+      const css = document.documentElement.style;
+      css.setProperty("--font-sans", "Arial");
+      css.setProperty("--orca-ui-font-size", "16px");
+    });
+    expect.equal(await rootSize(p), "16px");
+    expect.equal(
+      await p
+        .locator("summary")
+        .first()
+        .evaluate((n) => getComputedStyle(n).fontFamily),
+      "Arial",
+    );
+    await p.evaluate(() => {
+      const css = document.documentElement.style;
+      css.removeProperty("--font-sans");
+      css.removeProperty("--orca-ui-font-size");
+    });
     const add = async (title, day, cold = false) => {
       await p.click("#add-task");
       await p.fill("dialog input[aria-label=标题]", title);
@@ -115,9 +136,16 @@ const { chromium } = require("playwright-core");
     expect.equal(await p.locator("article").count(), 1);
     expect.equal(await p.locator(".task svg").count(), 1);
     expect.equal(await p.locator(".dates button").count(), 7);
+    await p.click("[aria-label=下周]");
     await p.click("[aria-label=折叠日历]");
+    expect.equal(await p.innerText(".month time"), "2026年12月12日");
+    expect.equal(await p.innerText(".month small"), "周六");
+    expect.ok(
+      await p.locator(".month").evaluate((n) => n.scrollWidth <= n.clientWidth),
+    );
     expect.equal(await p.locator(".dates button").count(), 0);
     await p.click("[aria-label=月视图]");
+    await p.click("[aria-label=回到今天]");
     expect.equal(await p.locator(".dates button[tabindex='0']").count(), 1);
     await p.press("[aria-current=date]", "ArrowRight");
     expect.equal(
@@ -273,6 +301,14 @@ const { chromium } = require("playwright-core");
     await p.hover(".dates .overdue >> nth=0");
     expect.equal(await p.locator("article.linked").count(), 1);
 
+    await p.click("[aria-label=折叠日历]");
+    expect.equal(
+      await p.locator(".month time").getAttribute("datetime"),
+      "2027-01-01",
+    );
+    await p.clock.setFixedTime(new Date(2027, 0, 2, 0, 1));
+    await p.waitForSelector('.month time[datetime="2027-01-02"]');
+    expect.equal(await p.innerText(".month small"), "周六");
     const desktop = await b.newPage({ viewport: { width: 370, height: 700 } });
     desktop.setDefaultTimeout(3000);
     desktop.on("pageerror", (e) => errors.push(e.message));
@@ -312,6 +348,9 @@ const { chromium } = require("playwright-core");
       "Desktop list height",
       await desktop.locator("main").evaluate((n) => n.clientHeight),
     );
+    expect.equal(await rootSize(desktop), "15px");
+    await desktop.click("[aria-label=折叠日历]");
+    expect.match(await desktop.innerText(".month time"), /^\d{4}年\d+月\d+日$/);
     await desktop.click("[aria-label=更多操作]");
     await desktop.getByText("设置", { exact: true }).click();
     await desktop.getByText("选择文件夹…").click();
