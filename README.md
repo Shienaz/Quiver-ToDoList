@@ -28,7 +28,7 @@ Quiver-ToDoList/
 
 ## 0.1.4 Beta
 
-This release follows 0.4.1-beta and returns to the 0.1.x version sequence. The collapsed calendar shows today’s local date and weekday even when browsing other months. The Orca sidebar uses the host UI font and a 14 px base size.
+The collapsed calendar shows today’s local date and weekday even when browsing other months. The Orca sidebar uses the host UI font and a 14 px base size.
 
 The sidebar opens on the current week. Switch to month view or collapse the calendar, and use arrow keys to move across dates. Underlined deadlines are overdue. Hover or focus a date for counts and matching rows. The near-deadline view and row highlights include overdue tasks and all local dates through today plus `ddlSoonDays` (default 3).
 
