@@ -26,7 +26,11 @@ Quiver-ToDoList/
     └── web-workbench/ # Cloud personal workbench & PWA
 ```
 
-## 0.1.5 Beta
+## 0.1.5-beta.2
+
+Update both clients together before sharing a data directory. The new local lock protocol checks owner liveness and uses a unique token for each writer. It coordinates Quiver processes on one machine. It does not coordinate simultaneous writes from separate computers or external editors.
+
+Markdown imports compare edited fields against the embedded snapshot. Review conflicts before retrying. JSON imports retain the local record on divergent equal revisions or deletion conflicts. Tasks follow existing Orca bindings when the mapping is unambiguous. View preferences save only the settings changed on that client.
 
 Both the Orca plugin and standalone desktop app now enforce cross-process conditional writes with file locks, revision checks and SHA-256 content hashes. Stale task forms no longer silently overwrite newer changes or resurrect deleted tasks: conflicts keep the draft open, preview field-level diffs, guard against concurrent third edits, and let you merge onto the latest version, reload, keep the remote version, or save as a copy.
 
@@ -48,6 +52,10 @@ Review the permissions and repeat the approval command printed by Orca. Update w
 pnpm install --frozen-lockfile
 pnpm build
 pnpm test
+node scripts/sidebar-smoke.cjs
+node --import tsx scripts/sidebar-concurrency.mjs
+cargo build --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
+node --import tsx scripts/cross-process-race.mjs
 orca plugin test apps/orca-plugin
 pnpm --filter @quiver/desktop dev
 ```
@@ -57,6 +65,6 @@ pnpm --filter @quiver/desktop dev
 Update the version in `apps/orca-plugin/orca-plugin.json`, commit and push the source. Run `pnpm release:orca` for a local rehearsal. Run `pnpm release:orca --publish` to build and validate the isolated plugin tree and push the release branch and version tag atomically to origin. The first release has no source branch parent. Subsequent releases retain plugin history. Create a GitHub prerelease from the tag for beta builds.
 ## Desktop · Windows, macOS, Linux
 
-[Download 0.1.5 Beta](https://github.com/Shienaz/Quiver-ToDoList/releases/tag/v0.1.5-beta.1) for Windows x64 (WebView2), macOS on Intel and Apple silicon, or Debian/Ubuntu amd64. The sidebar uses the host UI font when exposed, falling back to locally installed LXGW WenKai and system fonts. No font is bundled. The binaries are unsigned. Press Alt+Shift+Q to capture a task. Close hides the window. Exit from the tray menu.
+[Download 0.1.5-beta.2](https://github.com/Shienaz/Quiver-ToDoList/releases/tag/v0.1.5-beta.2) for Windows x64 (WebView2), macOS on Intel and Apple silicon, or Debian/Ubuntu amd64. The sidebar uses the host UI font when exposed, falling back to locally installed LXGW WenKai and system fonts. No font is bundled. The binaries are unsigned. Press Alt+Shift+Q to capture a task. Close hides the window. Exit from the tray menu.
 
 Build with `pnpm --filter @quiver/desktop bundle` on Windows. Run `node scripts/sidebar-smoke.cjs` with Chrome installed for the isolated sidebar interaction test.

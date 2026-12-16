@@ -102,8 +102,7 @@ export default function activate(orca: OrcaWorkerApi) {
       return JSON.parse(JSON.stringify(res));
     }
     if (op === "remove" && path.includes(".sync-conflict-")) {
-      await fs.remove(path);
-      return null;
+      return fs.remove(path,value);
     }
     throw Error("invalid operation");
   });

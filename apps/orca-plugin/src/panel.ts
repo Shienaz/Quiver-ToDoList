@@ -36,7 +36,7 @@ const OrcaHostBridge: HostBridge = {
     write: (p, s) => rpc("write", p, s),
     conditionalWrite: (p, s, expect) =>
       rpc<ConditionalWriteResult>("conditionalWrite", p, s, expect),
-    remove: (p) => rpc("remove", p),
+    remove: (p, hash) => rpc("remove", p, hash),
     async watch(fn) {
       const d = orca.plugin.on("quiver.changed", fn);
       await rpc("watch");

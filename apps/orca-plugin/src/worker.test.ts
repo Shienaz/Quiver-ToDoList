@@ -14,8 +14,14 @@ test("round trips a local shard and enforces conditional writes", async () => {
       op: string,
       path = "meta.json",
       value = "{}",
-      expect?: unknown,
-    ) => worker.request("quiver.rpc", { op, path, value, expect });
+      expect?: Record<string, string | number | boolean | null>,
+    ) =>
+      worker.request("quiver.rpc", {
+        op,
+        path,
+        value,
+        ...(expect ? { expect } : {}),
+      });
 
     const created = (await rpc(
       "conditionalWrite",
@@ -58,6 +64,18 @@ test("round trips a local shard and enforces conditional writes", async () => {
     assert.equal(stale.reason, "conflict");
     assert.equal(stale.currentRevision, 2);
 
+    const conflictPath =
+      "items/item_01J00000000000000000000001.sync-conflict-1.json";
+    const archiveSource = (await rpc(
+      "conditionalWrite",
+      conflictPath,
+      '{"revision":1}',
+      { mode: "create" },
+    )) as { hash: string };
+    assert.equal(await rpc("remove", conflictPath, "wrong-hash"), false);
+    assert.equal(await rpc("read", conflictPath), '{"revision":1}');
+    assert.equal(await rpc("remove", conflictPath, archiveSource.hash), true);
+    assert.equal(await rpc("read", conflictPath), null);
     await rpc("write", "meta.json", "{}");
     assert.deepEqual(await rpc("read", "meta.json"), "{}");
   } finally {

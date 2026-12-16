@@ -1,0 +1,252 @@
+import { z } from "zod";
+import { ulid } from "ulid";
+
+const str = z.string(),
+  num = z.number(),
+  bool = z.boolean(),
+  time = str.datetime({ offset: true }),
+  now = () => new Date().toISOString();
+
+const id = (prefix: string) =>
+  str.regex(new RegExp("^" + prefix + "_[0-7][0-9A-HJKMNP-TV-Z]{25}$"));
+
+const base = {
+  schemaVersion: z.literal(1).default(1),
+  revision: num.int().nonnegative().default(1),
+  updatedAt: time.default(now),
+  lastModifiedBy: str.default("local"),
+};
+
+const entity = {
+  ...base,
+  createdAt: time.default(now),
+  deletedAt: time.nullable().default(null),
+  sortOrder: num.default(0),
+};
+
+export const CalendarView = z.enum(["week", "month", "closed"]);
+export const TaskSort = z.enum(["default", "due", "priority", "updated"]);
+export type CalendarViewMode = z.infer<typeof CalendarView>;
+export type TaskSortMode = z.infer<typeof TaskSort>;
+
+export const Meta = z
+  .object({
+    ...base,
+    tags: z
+      .array(z.object({ id: str, label: str, color: str }).passthrough())
+      .default([]),
+    cooldownPresets: z
+      .array(
+        z
+          .object({
+            id: str,
+            label: str,
+            durationMinutes: num,
+            defaultFilterTags: str.array(),
+          })
+          .passthrough(),
+      )
+      .default([]),
+    activeCooldown: z
+      .object({ presetId: str, startedAt: time, endsAt: time })
+      .passthrough()
+      .nullable()
+      .default(null),
+    preferences: z
+      .object({
+        defaultSidebarView: z.enum(["workspace", "ddl"]).default("workspace"),
+        ddlSoonDays: num.default(3),
+        tombstoneRetentionDays: num.default(30),
+        obsidianMirrorEnabled: bool.default(false),
+        obsidianMirrorPath: str.default("TODO-Board.md"),
+        calendarView: CalendarView.default("week"),
+        taskSort: TaskSort.default("default"),
+        foldedWorkspaces: z.record(str, bool).default({}),
+        showEmptyWorkspaces: bool.default(false),
+      })
+      .passthrough()
+      .default({}),
+  })
+  .passthrough();
+
+export const Workspace = z
+  .object({
+    ...entity,
+    id: id("ws"),
+    name: str.min(1),
+    color: str.default("#498577"),
+    icon: str.default("folder"),
+    collapsedDefault: bool.default(false),
+    bindings: z
+      .array(
+        z
+          .object({
+            type: z.enum([
+              "path",
+              "orca-workspace",
+              "obsidian-folder",
+              "vscode-folder",
+              "dsh-workspace",
+            ]),
+            workspaceId: str.optional(),
+            path: str.optional(),
+          })
+          .passthrough(),
+      )
+      .default([]),
+  })
+  .passthrough();
+
+export const Item = z
+  .object({
+    ...entity,
+    id: id("item"),
+    title: str.min(1),
+    notes: str.default(""),
+    status: z
+      .enum(["inbox", "todo", "in_progress", "done", "archived"])
+      .default("inbox"),
+    priority: z.enum(["low", "medium", "high", "urgent"]).default("medium"),
+    workspaceId: id("ws").nullable().default(null),
+    dueAt: time.or(str.date()).nullable().default(null),
+    remindAt: time.nullable().default(null),
+    tags: str.array().default([]),
+    energyLevel: z.enum(["low", "medium", "high"]).default("medium"),
+    cooldownFriendly: bool.default(false),
+    estimatedMinutes: num.nullable().default(null),
+    links: z
+      .array(
+        z
+          .object({
+            type: z.enum([
+              "obsidian-note",
+              "obsidian-folder",
+              "code-file",
+              "url",
+            ]),
+          })
+          .passthrough(),
+      )
+      .default([]),
+    subtasks: z
+      .array(
+        z
+          .object({ id: id("sub"), title: str, done: bool, sortOrder: num })
+          .passthrough(),
+      )
+      .default([]),
+    completedAt: time.nullable().default(null),
+  })
+  .passthrough();
+
+export const Snapshot = z.object({
+  meta: Meta,
+  workspaces: Workspace.array(),
+  items: Item.array(),
+});
+
+export type MetaData = z.infer<typeof Meta>;
+export type Data = z.infer<typeof Snapshot>;
+export type Task = z.infer<typeof Item>;
+export type Space = z.infer<typeof Workspace>;
+
+export const capture = (title: string, workspaceId: string | null = null) =>
+  Item.parse({
+    id: "item_" + ulid(),
+    title: title.trim(),
+    workspaceId,
+    status: workspaceId ? "todo" : "inbox",
+  });
+
+export const space = (name: string) =>
+  Workspace.parse({ id: "ws_" + ulid(), name });
+
+const priorityRank: Record<Task["priority"], number> = {
+  urgent: 0,
+  high: 1,
+  medium: 2,
+  low: 3,
+};
+
+export function sortTasks(
+  items: Task[],
+  mode: TaskSortMode = "default",
+): Task[] {
+  const copy = [...items];
+  if (mode === "default") {
+    return copy.sort(
+      (a, b) =>
+        a.sortOrder - b.sortOrder ||
+        Date.parse(a.createdAt) - Date.parse(b.createdAt),
+    );
+  }
+  if (mode === "due") {
+    return copy.sort(
+      (a, b) =>
+        deadline(a) - deadline(b) ||
+        priorityRank[a.priority] - priorityRank[b.priority] ||
+        Date.parse(b.updatedAt) - Date.parse(a.updatedAt),
+    );
+  }
+  if (mode === "priority") {
+    return copy.sort(
+      (a, b) =>
+        priorityRank[a.priority] - priorityRank[b.priority] ||
+        deadline(a) - deadline(b) ||
+        Date.parse(b.updatedAt) - Date.parse(a.updatedAt),
+    );
+  }
+  return copy.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+}
+
+export function groups(d: Data, active?: string, sortMode?: TaskSortMode) {
+  const mode = sortMode ?? d.meta.preferences.taskSort ?? "default";
+  const spaces = d.workspaces
+    .filter((w) => !w.deletedAt)
+    .sort(
+      (a, b) =>
+        Number(b.id === active) - Number(a.id === active) ||
+        a.sortOrder - b.sortOrder,
+    );
+  return [null, ...spaces].map((w) => ({
+    w,
+    items: sortTasks(
+      d.items.filter(
+        (i) =>
+          !i.deletedAt &&
+          (w
+            ? i.workspaceId === w.id
+            : !spaces.some((s) => s.id === i.workspaceId)),
+      ),
+      mode,
+    ),
+  }));
+}
+
+const deadline = (i: Task) =>
+  i.dueAt
+    ? Date.parse(i.dueAt.length === 10 ? i.dueAt + "T23:59:59.999" : i.dueAt)
+    : Infinity;
+
+export const ddl = (items: Task[], until = Infinity) =>
+  items
+    .filter(
+      (i) =>
+        !i.deletedAt &&
+        i.dueAt &&
+        !["done", "archived"].includes(i.status) &&
+        deadline(i) <= until,
+    )
+    .sort((a, b) => deadline(a) - deadline(b));
+
+export const cool = (i: Task) =>
+  !i.deletedAt &&
+  (i.cooldownFriendly ||
+    i.tags.some((t) => ["cooldown-friendly", "quick-win"].includes(t)));
+
+export const touch = <T extends Task | Space>(i: T, host: string): T => ({
+  ...i,
+  revision: i.revision + 1,
+  updatedAt: now(),
+  lastModifiedBy: host,
+});

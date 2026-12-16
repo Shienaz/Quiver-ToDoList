@@ -2792,15 +2792,18 @@ dependencies = [
 
 [[package]]
 name = "quiver"
-version = "0.1.5-beta.1"
+version = "0.1.5-beta.2"
 dependencies = [
+ "libc",
  "notify",
  "rfd",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-global-shortcut",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

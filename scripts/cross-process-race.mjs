@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NodeFsAdapter } from "../packages/core/node.ts";
-import { capture, sha256Hex } from "../packages/core/index.ts";
+import { capture, space, sha256Hex } from "../packages/core/index.ts";
 
 const binName = process.platform === "win32" ? "quiver.exe" : "quiver";
 const rustBin = join(
@@ -115,7 +115,11 @@ try {
     const [nodeRes, rustRes] = await Promise.all([
       (async () => {
         if (nodeDelay) await new Promise((r) => setTimeout(r, nodeDelay));
-        return nodeFs.conditionalWrite(relPath, JSON.stringify(nodeNext), expect);
+        return nodeFs.conditionalWrite(
+          relPath,
+          JSON.stringify(nodeNext),
+          expect,
+        );
       })(),
       runRust({
         root: rustRoot,
@@ -194,7 +198,10 @@ try {
   }
 
   assert.equal(current.revision, 1 + 12 * 2);
-  assert.ok(nodeWins > 0 && rustWins > 0, `Both Node (${nodeWins}) and Rust (${rustWins}) should win races`);
+  assert.ok(
+    nodeWins > 0 && rustWins > 0,
+    `Both Node (${nodeWins}) and Rust (${rustWins}) should win races`,
+  );
 
   // 2b. Simultaneous 4-way burst (2 Rust processes + 2 Node writes) on same revision
   const burstExpect = {
@@ -228,15 +235,25 @@ try {
     }),
     (async () => {
       await new Promise((r) => setTimeout(r, 90));
-      return nodeFs.conditionalWrite(relPath, burstPayload("node-1"), burstExpect);
+      return nodeFs.conditionalWrite(
+        relPath,
+        burstPayload("node-1"),
+        burstExpect,
+      );
     })(),
     (async () => {
       await new Promise((r) => setTimeout(r, 95));
-      return nodeFs.conditionalWrite(relPath, burstPayload("node-2"), burstExpect);
+      return nodeFs.conditionalWrite(
+        relPath,
+        burstPayload("node-2"),
+        burstExpect,
+      );
     })(),
   ]);
   const burstWinners = burstResults.filter((r) => r.ok);
-  const burstConflicts = burstResults.filter((r) => !r.ok && r.reason === "conflict");
+  const burstConflicts = burstResults.filter(
+    (r) => !r.ok && r.reason === "conflict",
+  );
   assert.equal(burstWinners.length, 1);
   assert.equal(burstConflicts.length, 3);
   current = JSON.parse(burstWinners[0].text);
@@ -299,12 +316,151 @@ try {
   );
   assert.equal(afterNodeReclaim.ok, true);
 
+  // Suspend after validation and before publication, longer than the default
+  // stale threshold. Neither a live lock nor a successor's token may be stolen.
+  const paused = new NodeFsAdapter(root);
+  const original = paused.writeAtomicLocked.bind(paused);
+  let signal, resume;
+  const entered = new Promise((resolve) => (signal = resolve));
+  const release = new Promise((resolve) => (resume = resolve));
+  paused.writeAtomicLocked = async (...args) => {
+    signal();
+    await release;
+    await original(...args);
+  };
+  const prev = JSON.parse(afterNodeReclaim.text);
+  const ex = {
+    mode: "update",
+    revision: prev.revision,
+    hash: afterNodeReclaim.hash,
+  };
+  const next = JSON.stringify({
+    ...prev,
+    revision: prev.revision + 1,
+    notes: "paused",
+  });
+  const pending = paused.conditionalWrite(relPath, next, ex);
+  await entered;
+  await new Promise((resolve) => setTimeout(resolve, 10500));
+  const rustAttempt = await runRust(
+    {
+      root: rustRoot,
+      op: "conditionalWrite",
+      path: relPath,
+      value: next,
+      expect: ex,
+    },
+    { QUIVER_LOCK_TIMEOUT_MS: "120" },
+  );
+  const nodeAttempt = await new NodeFsAdapter(root, {
+    lockTimeoutMs: 100,
+  }).conditionalWrite(relPath, next, ex);
+  resume();
+  assert.equal((await pending).ok, true);
+  assert.equal(rustAttempt.reason, "busy");
+  assert.equal(nodeAttempt.reason, "busy");
+
+  const heldPath = "items/held.json";
+  const held = join(root, heldPath + ".lock");
+  // Simulate a crashed process with a real orphaned lock and simultaneous reapers.
+  const child = spawn(
+    process.execPath,
+    [
+      "--import",
+      "tsx",
+      "--input-type=module",
+      "-e",
+      'import {withFileLock} from "./packages/core/file-lock.ts"; await withFileLock(process.argv[1],1000,100,async()=>process.exit(42))',
+      join(root, heldPath),
+    ],
+    { stdio: "inherit" },
+  );
+  assert.equal(await new Promise((resolve) => child.on("exit", resolve)), 42);
+  assert.ok(existsSync(held));
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const orphanResults = await Promise.all([
+    ...Array.from({ length: 3 }, () =>
+      nodeFs.conditionalWrite(heldPath, seedText, { mode: "create" }),
+    ),
+    ...Array.from({ length: 2 }, () =>
+      runRust(
+        {
+          root: rustRoot,
+          op: "conditionalWrite",
+          path: heldPath,
+          value: seedText,
+          expect: { mode: "create" },
+        },
+        { QUIVER_LOCK_STALE_MS: "100" },
+      ),
+    ),
+  ]);
+  assert.equal(orphanResults.filter((r) => r.ok).length, 1);
+  assert.equal(orphanResults.filter((r) => r.reason === "exists").length, 4);
+  assert.ok(!existsSync(held));
+
+  // A displaced writer must fail closed even after it has evaluated the condition.
+  const displaced = new NodeFsAdapter(root);
+  const commit = displaced.writeAtomicLocked.bind(displaced);
+  displaced.writeAtomicLocked = async (...args) => {
+    const [token] = await readdir(held);
+    await rm(join(held, token));
+    await writeFile(join(held, "successor"), "successor");
+    await commit(...args);
+  };
+  assert.equal(
+    (
+      await displaced.conditionalWrite(heldPath, next, {
+        mode: "update",
+        revision: 1,
+        hash: sha256Hex(seedText),
+      })
+    ).reason,
+    "busy",
+  );
+  assert.equal(await nodeFs.read(heldPath), seedText);
+  assert.deepEqual(await readdir(held), ["successor"]);
+  await rm(held, { recursive: true });
+  await rm(join(root, heldPath));
+
+  const makeWorkspace = () => ({
+    ...space("shared"),
+    bindings: [{ type: "orca-workspace", workspaceId: "orca-shared" }],
+  });
+  const a = makeWorkspace(),
+    b = makeWorkspace();
+  const bindings = await Promise.all([
+    runRust({
+      root: rustRoot,
+      op: "conditionalWrite",
+      path: "workspaces/" + a.id + ".json",
+      value: JSON.stringify(a),
+      expect: { mode: "create" },
+    }),
+    nodeFs.conditionalWrite("workspaces/" + b.id + ".json", JSON.stringify(b), {
+      mode: "create",
+    }),
+  ]);
+  assert.equal(bindings.filter((r) => r.ok).length, 1);
+  assert.equal(bindings.filter((r) => r.reason === "conflict").length, 1);
+  const conflict = relPath.replace(".json", ".sync-conflict-test.json");
+  await nodeFs.write(conflict, seedText);
+  const archive = (value) =>
+    runRust({ root: rustRoot, path: conflict, op: "remove", value });
+  assert.equal(await archive(sha256Hex(next)), false);
+  assert.equal(await nodeFs.read(conflict), seedText);
+  assert.equal(await archive(sha256Hex(seedText)), true);
+  assert.equal(await nodeFs.read(conflict), null);
+  console.log(
+    "PASS: live pause, crash recovery, simultaneous reapers, displaced writer, shared binding and conditional archive",
+  );
+
   // 4. Verify no leftover .lock or .tmp files
   const entries = await readdir(join(root, "items"));
   assert.deepEqual(entries, [`${seed.id}.json`]);
 
   console.log(
-    `CROSS-PROCESS RACE PASS (12 rounds: nodeWins=${nodeWins}, rustWins=${rustWins}, finalRev=${afterNodeReclaim.revision})`,
+    `CROSS-PROCESS RACE PASS (12 rounds: nodeWins=${nodeWins}, rustWins=${rustWins}, finalRev=${prev.revision + 1})`,
   );
 } finally {
   await rm(root, { recursive: true, force: true });

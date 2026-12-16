@@ -185,7 +185,10 @@ test("Section 3.3: same-field conflict shows both titles and guards against 3rd 
 
   // While B is reviewing v2, C performs a 3rd edit -> v3
   const taskC = (await storeC.load()).items[0];
-  await storeC.update(storeC.baselineOf(taskC), { ...taskC, title: "C 第三次修改" });
+  await storeC.update(storeC.baselineOf(taskC), {
+    ...taskC,
+    title: "C 第三次修改",
+  });
 
   // B confirming against v2 must be rejected and refreshed to v3
   let thirdConflict: StoreWriteError | undefined;
@@ -300,10 +303,7 @@ test("Section 3.3: NodeFsAdapter lock, concurrency, stale lock, busy, corrupt, e
   const createResults = await Promise.allSettled(
     Array.from({ length: 25 }, () => s.create(i)),
   );
-  assert.equal(
-    createResults.filter((r) => r.status === "fulfilled").length,
-    1,
-  );
+  assert.equal(createResults.filter((r) => r.status === "fulfilled").length, 1);
   assert.equal(
     createResults.filter(
       (r) =>
@@ -326,10 +326,7 @@ test("Section 3.3: NodeFsAdapter lock, concurrency, stale lock, busy, corrupt, e
       s.update(base1, { ...loaded, notes: "n" + idx }),
     ),
   );
-  assert.equal(
-    updateResults.filter((r) => r.status === "fulfilled").length,
-    1,
-  );
+  assert.equal(updateResults.filter((r) => r.status === "fulfilled").length, 1);
   assert.equal(
     updateResults.filter(
       (r) =>
@@ -361,7 +358,11 @@ test("Section 3.3: NodeFsAdapter lock, concurrency, stale lock, busy, corrupt, e
   });
   await writeFile(
     lockPath,
-    JSON.stringify({ pid: process.pid, owner: "holder", createdAt: Date.now() }),
+    JSON.stringify({
+      pid: process.pid,
+      owner: "holder",
+      createdAt: Date.now(),
+    }),
   );
   const busyRes = await fastBusyFs.conditionalWrite(
     p + ".json",
@@ -374,16 +375,25 @@ test("Section 3.3: NodeFsAdapter lock, concurrency, stale lock, busy, corrupt, e
   // Make the lock stale -> NodeFsAdapter reclaims and succeeds
   await writeFile(
     lockPath,
-    JSON.stringify({ pid: 999999, owner: "crashed", createdAt: Date.now() - 5000 }),
+    JSON.stringify({
+      pid: 999999,
+      owner: "crashed",
+      createdAt: Date.now() - 5000,
+    }),
   );
   const latest = (await s.load()).items[0];
-  await s.update(s.baselineOf(latest), { ...latest, notes: "after stale lock" });
+  await s.update(s.baselineOf(latest), {
+    ...latest,
+    notes: "after stale lock",
+  });
   assert.equal((await s.load()).items[0].notes, "after stale lock");
 
   // Corrupt JSON on disk stops overwrite and leaves original intact
   const corruptId = capture("corrupt-target");
   await s.create(corruptId);
-  const corruptBase = s.baselineOf((await s.load()).items.find((x) => x.id === corruptId.id)!);
+  const corruptBase = s.baselineOf(
+    (await s.load()).items.find((x) => x.id === corruptId.id)!,
+  );
   const corruptFile = join(root, "items", corruptId.id + ".json");
   await writeFile(corruptFile, "{truncated");
   await assert.rejects(
@@ -453,7 +463,10 @@ test("Section 3.3: merge, workspace auto-creation, error reporting and concurren
   // Foreground edit advances task to rev 2
   const loadedTask = staleSnapshot.items[0];
   await s2.load();
-  await s2.update(s2.baselineOf(loadedTask), { ...loadedTask, notes: "前台最新" });
+  await s2.update(s2.baselineOf(loadedTask), {
+    ...loadedTask,
+    notes: "前台最新",
+  });
 
   // Merge stale snapshot + duplicate workspace + new item
   const mergeReport = await s1.merge({
@@ -503,7 +516,10 @@ test("Section 3.3: merge, workspace auto-creation, error reporting and concurren
   assert.match(failReport.failed[0].error, /disk full/);
   // Re-running after disk recovers succeeds idempotently
   shouldFail = false;
-  const retryReport = await sf.merge({ ...snap, items: [capture("will pass")] });
+  const retryReport = await sf.merge({
+    ...snap,
+    items: [capture("will pass")],
+  });
   assert.equal(retryReport.failed.length, 0);
   assert.equal(retryReport.applied.length, 1);
 });
@@ -522,4 +538,186 @@ test("Store.save using legacy touch() path also protects against stale overwrite
     () => storeB.save(touch({ ...b, dueAt: "2027-01-01" }, "desktop")),
     (e: unknown) => e instanceof StoreWriteError && e.reason === "conflict",
   );
+});
+
+test("old row keeps the exact digest it was rendered from, even after reload or deletion", async () => {
+  const fs = new MemoryStorageAdapter(),
+    a = new Store(fs, "a"),
+    b = new Store(fs, "b");
+  const x = capture("old"),
+    path = "items/" + x.id + ".json";
+  await fs.write(path, JSON.stringify(x, null, 2));
+  const old = (await a.load()).items[0];
+  const base = a.baselineOf(old);
+  assert.equal(base.hash, sha256Hex(JSON.stringify(x, null, 2)));
+  await fs.write(
+    path,
+    JSON.stringify({ ...x, notes: "external change without bump" }),
+  );
+  await a.load();
+  await assert.rejects(
+    a.update(a.baselineOf(old), { ...old, status: "done" }),
+    { reason: "conflict" },
+  );
+  const current = (await b.load()).items[0];
+  await b.update(b.baselineOf(current), {
+    ...current,
+    deletedAt: new Date().toISOString(),
+  });
+  const deleted = (await a.load()).items[0];
+  await assert.rejects(a.update(a.baselineOf(old), old), { reason: "deleted" });
+  await assert.rejects(
+    a.update(a.baselineOf(deleted), { ...deleted, deletedAt: null }),
+    { reason: "deleted" },
+  );
+  assert.ok((await b.load()).items[0].deletedAt);
+});
+
+test("simultaneous binding creation converges on disk and imported tasks follow the canonical workspace", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "quiver-bind-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stores = Array.from(
+    { length: 5 },
+    (_, n) => new Store(new NodeFsAdapter(root), "proc-" + n),
+  );
+  const info = { id: "shared", name: "Demo", path: "demo" };
+  const rows = await Promise.all(
+    stores.map((s) => s.ensureOrcaWorkspace(info)),
+  );
+  assert.equal(new Set(rows.map((r) => r.workspace.id)).size, 1);
+  assert.equal(rows.filter((r) => r.created).length, 1);
+  const a = stores[0],
+    snap = await a.load(),
+    dup = { ...space("dup"), bindings: rows[0].workspace.bindings };
+  const report = await a.merge({
+    ...snap,
+    workspaces: [dup],
+    items: [capture("import", dup.id)],
+  });
+  assert.equal(report.conflicts.length, 0);
+  const d = await a.load();
+  assert.equal(d.items[0].workspaceId, rows[0].workspace.id);
+  assert.equal(d.workspaces.length, 1);
+  const w = await a.ensureOrcaWorkspace({ ...info, id: "other" });
+  const ambiguous = {
+    ...space("ambiguous"),
+    bindings: [...dup.bindings, ...w.workspace.bindings],
+  };
+  const res = await a.merge({
+    ...d,
+    workspaces: [ambiguous],
+    items: [capture("uncertain", ambiguous.id)],
+  });
+  assert.equal(res.conflicts.length, 2);
+  assert.equal((await a.load()).items.length, 1);
+});
+
+test("divergent imports cannot undo deletion, delete edits or replace a same revision", async () => {
+  const s = new Store(new MemoryStorageAdapter(), "a"),
+    a = capture("a"),
+    b = capture("b");
+  await s.create(a);
+  await s.create(b);
+  const d = await s.load(),
+    ts = new Date().toISOString();
+  await s.update(s.baselineOf(a), { ...a, deletedAt: ts });
+  await s.update(s.baselineOf(b), { ...b, notes: "new" });
+  const incoming = [
+    { ...a, revision: 3, updatedAt: ts },
+    { ...b, revision: 3, deletedAt: ts },
+  ];
+  const r = await s.merge({ ...d, items: incoming });
+  assert.equal(r.conflicts.length, 2);
+  assert.equal(
+    (
+      await s.merge({
+        ...d,
+        items: [
+          {
+            ...b,
+            revision: 2,
+            title: "different",
+            updatedAt: "2099-01-01T00:00:00Z",
+          },
+        ],
+      })
+    ).conflicts.length,
+    1,
+  );
+  const final = await s.load();
+  assert.ok(final.items.find((x) => x.id === a.id)?.deletedAt);
+  assert.equal(final.items.find((x) => x.id === b.id)?.notes, "new");
+});
+
+test("Markdown edits apply only changed fields and detect divergent changes", async () => {
+  const s = new Store(new MemoryStorageAdapter(), "a"),
+    a: ReturnType<typeof capture> = {
+      ...capture("original"),
+      priority: "low",
+      tags: ["demo"],
+    };
+  await s.create(a);
+  const md = markdown(await s.load());
+  await s.update(s.baselineOf(a), {
+    ...a,
+    title: "current",
+    priority: "urgent",
+    tags: ["new"],
+  });
+  const d = await s.load();
+  const r = await s.merge(
+    parseMarkdown(md.replace("[ ] original", "[x] original"), d, "a"),
+  );
+  assert.equal(r.applied.length, 1);
+  const t = (await s.load()).items[0];
+  assert.deepEqual(
+    [t.title, t.priority, t.tags, t.status],
+    ["current", "urgent", ["new"], "done"],
+  );
+  assert.throws(
+    () => parseMarkdown(md.replace("[ ] original", "[ ] conflicting"), d, "a"),
+    /冲突/,
+  );
+});
+
+test("sync conflict advances beyond both revisions and preserves replaced conflict source", async () => {
+  const fs = new MemoryStorageAdapter(),
+    s = new Store(fs, "a"),
+    a = capture("sync");
+  await s.create(a);
+  const path = "items/" + a.id + ".sync-conflict-1.json";
+  await fs.write(
+    path,
+    JSON.stringify({ ...a, revision: 8, priority: "urgent" }),
+  );
+  assert.equal((await s.load()).items[0].revision, 9);
+  const d = await s.load();
+  assert.equal(
+    (await s.merge({ ...d, items: [{ ...a, revision: 5 }] })).applied.length,
+    0,
+  );
+  await fs.write(path, JSON.stringify({ ...a, revision: 10 }));
+  const orig = fs.remove.bind(fs);
+  fs.remove = async (p, hash) => {
+    await fs.write(p, JSON.stringify({ ...a, notes: "replacement" }));
+    return orig(p, hash);
+  };
+  await s.load();
+  assert.equal(JSON.parse((await fs.read(path))!).notes, "replacement");
+  assert.ok(s.conflicts.includes(path));
+});
+
+test("moving an inbox item cannot undo another client's completion", () => {
+  const base = capture("move");
+  const latest = touch(
+    { ...base, status: "done" as const, completedAt: new Date().toISOString() },
+    "desktop",
+  );
+  const merged = applyDraftToLatest(base, latest, {
+    ...base,
+    workspaceId: space("target").id,
+    status: "todo",
+  });
+  assert.equal(merged.status, "done");
+  assert.equal(merged.completedAt, latest.completedAt);
 });

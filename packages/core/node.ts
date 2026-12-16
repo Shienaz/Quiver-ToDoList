@@ -5,19 +5,22 @@ import { randomUUID, createHash } from "node:crypto";
 import { watch } from "chokidar";
 import {
   evaluateCondition,
+  isWorkspacePath,
+  conflictingBinding,
   type ConditionalWriteResult,
   type StorageAdapter,
   type WriteExpectation,
 } from "./index";
 
-const hash = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+const hash = (s: string) =>
+  createHash("sha256").update(s, "utf8").digest("hex");
 
-class LockBusyError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "LockBusyError";
-  }
-}
+import {
+  withFileLock,
+  LockBusyError,
+  sleep,
+  isTransientFsError,
+} from "./file-lock";
 
 export interface NodeFsOptions {
   lockTimeoutMs?: number;
@@ -32,28 +35,6 @@ function canonicalRoot(root: string): string {
   } catch {
     return resolved;
   }
-}
-
-function isPidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  if (pid === process.pid) return true;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    const code = (e as NodeJS.ErrnoException).code;
-    if (code === "ESRCH") return false;
-    return true;
-  }
-}
-
-function isTransientFsError(e: unknown): boolean {
-  const code = (e as NodeJS.ErrnoException)?.code;
-  return code === "EPERM" || code === "EACCES" || code === "EBUSY";
-}
-
-function sleep(ms: number) {
-  return new Promise((r) => setTimeout(r, ms));
 }
 
 export class NodeFsAdapter implements StorageAdapter {
@@ -96,103 +77,17 @@ export class NodeFsAdapter implements StorageAdapter {
     }
   }
 
-  private async tryReclaimStaleLock(lockPath: string): Promise<boolean> {
-    let createdAt: number | null = null;
-    let pid: number | null = null;
-    try {
-      const [raw, st] = await Promise.all([
-        fs.readFile(lockPath, "utf8").catch(() => ""),
-        fs.stat(lockPath),
-      ]);
-      if (raw.trim()) {
-        try {
-          const parsed = JSON.parse(raw) as {
-            pid?: number;
-            createdAt?: number;
-          };
-          if (typeof parsed.createdAt === "number") createdAt = parsed.createdAt;
-          if (typeof parsed.pid === "number") pid = parsed.pid;
-        } catch {
-          // Partial write during crash; fall back to mtime.
-        }
-      }
-      const ts = createdAt ?? st.mtimeMs;
-      const age = Date.now() - ts;
-      const deadPid = pid !== null && age > 150 && !isPidAlive(pid);
-      const expired = age > this.staleLockMs;
-      if (!deadPid && !expired) return false;
-      const staleTmp = lockPath + ".stale." + randomUUID();
-      await fs.rename(lockPath, staleTmp);
-      await fs.rm(staleTmp, { force: true });
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  private async withFileLock<T>(
+  private withFileLock<T>(
     file: string,
-    fn: () => Promise<T>,
-  ): Promise<T> {
-    const lockPath = file + ".lock";
-    const owner = randomUUID();
-    await fs.mkdir(dirname(file), { recursive: true });
-    const deadline = Date.now() + this.lockTimeoutMs;
-
-    let attempt = 0;
-    while (true) {
-      let fh: fs.FileHandle | undefined;
-      try {
-        fh = await fs.open(lockPath, "wx");
-        const payload = JSON.stringify({
-          pid: process.pid,
-          owner,
-          createdAt: Date.now(),
-        });
-        await fh.writeFile(payload, "utf8");
-        await fh.sync();
-        await fh.close();
-        fh = undefined;
-        break;
-      } catch (e) {
-        if (fh) {
-          await fh.close().catch(() => {});
-          await fs.rm(lockPath, { force: true }).catch(() => {});
-        }
-        const code = (e as NodeJS.ErrnoException).code;
-        if (code === "EEXIST") {
-          const reclaimed = await this.tryReclaimStaleLock(lockPath);
-          if (reclaimed) continue;
-        } else if (!isTransientFsError(e)) {
-          throw e;
-        }
-        if (Date.now() >= deadline) {
-          throw new LockBusyError("文件正被另一端占用，请稍后重试");
-        }
-        attempt++;
-        const wait = Math.min(50, 10 + attempt * 5) + Math.floor(Math.random() * 10);
-        await sleep(wait);
-      }
-    }
-
-    try {
-      return await fn();
-    } finally {
-      try {
-        const current = await fs.readFile(lockPath, "utf8").catch(() => null);
-        if (current !== null) {
-          const parsed = JSON.parse(current) as { owner?: string };
-          if (parsed.owner === owner) {
-            await fs.unlink(lockPath).catch(() => {});
-          }
-        }
-      } catch {
-        // Lock was already replaced or removed.
-      }
-    }
+    fn: (check: () => Promise<void>) => Promise<T>,
+  ) {
+    return withFileLock(file, this.lockTimeoutMs, this.staleLockMs, fn);
   }
-
-  private async writeAtomicLocked(file: string, s: string): Promise<void> {
+  private async writeAtomicLocked(
+    file: string,
+    s: string,
+    check: () => Promise<void>,
+  ): Promise<void> {
     const tmp = file + "." + randomUUID() + ".tmp";
     await fs.mkdir(dirname(file), { recursive: true });
     let renamed = false;
@@ -200,6 +95,7 @@ export class NodeFsAdapter implements StorageAdapter {
       await fs.writeFile(tmp, s, { flush: true });
       for (let i = 0; ; i++) {
         try {
+          await check();
           await fs.rename(tmp, file);
           renamed = true;
           break;
@@ -226,7 +122,9 @@ export class NodeFsAdapter implements StorageAdapter {
 
   async write(p: string, s: string) {
     const file = this.path(p);
-    await this.withFileLock(file, () => this.writeAtomicLocked(file, s));
+    await this.withFileLock(file, (check) =>
+      this.writeAtomicLocked(file, s, check),
+    );
   }
 
   async conditionalWrite(
@@ -236,13 +134,21 @@ export class NodeFsAdapter implements StorageAdapter {
   ): Promise<ConditionalWriteResult> {
     const file = this.path(p);
     try {
-      return await this.withFileLock(file, async () => {
-        const currentText = await this.readRaw(file);
-        const evaluated = evaluateCondition(currentText, s, expect);
-        if (!evaluated.ok) return evaluated;
-        await this.writeAtomicLocked(file, s);
-        return evaluated;
-      });
+      const ws = isWorkspacePath(p);
+      return await this.withFileLock(
+        ws ? this.path("workspaces/.bindings") : file,
+        async (check) => {
+          const currentText = await this.readRaw(file);
+          const evaluated = evaluateCondition(currentText, s, expect);
+          if (!evaluated.ok) return evaluated;
+          if (ws) {
+            const dup = await conflictingBinding(this, p, s);
+            if (dup) return dup;
+          }
+          await this.writeAtomicLocked(file, s, check);
+          return evaluated;
+        },
+      );
     } catch (e) {
       if (e instanceof LockBusyError) {
         return {
@@ -258,17 +164,22 @@ export class NodeFsAdapter implements StorageAdapter {
     }
   }
 
-  async remove(p: string) {
+  async remove(p: string, expectedHash: string) {
+    if (!p.includes(".sync-conflict-")) throw Error("invalid conflict file");
     const file = this.path(p);
-    await this.withFileLock(file, async () => {
-      try {
-        await fs.unlink(file);
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
-      }
+    return this.withFileLock(file, async (check) => {
+      const raw = await this.readRaw(file);
+      if (raw === null || hash(raw) !== expectedHash) return false;
+      const archive = this.path(
+        "conflicts_archive/" + randomUUID() + "-" + p.split("/").pop(),
+      );
+      await fs.mkdir(dirname(archive), { recursive: true });
+      await check();
+      await fs.rename(file, archive);
+      const moved = await this.readRaw(archive);
+      return moved !== null && hash(moved) === expectedHash;
     });
   }
-
   async watch(fn: () => void) {
     await fs.mkdir(this.root, { recursive: true });
     let timer: ReturnType<typeof setTimeout>;

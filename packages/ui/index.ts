@@ -1,3 +1,4 @@
+import { preferenceWriter } from "./preferences";
 import {
   calendar,
   datePicker,
@@ -14,7 +15,6 @@ import {
   diffTasks,
   groups,
   markdown,
-  parseMarkdown,
   space,
   Store,
   StoreWriteError,
@@ -105,52 +105,29 @@ export function mount(host: HostBridge, name: string) {
     deletedAt: "删除状态",
   };
 
-  let prefTimer: number | undefined;
-  let prefSaving = false;
-  let prefDirty = false;
-  function flushPrefs() {
-    if (!data || !prefsLoaded) return;
-    if (prefSaving) {
-      prefDirty = true;
-      return;
+  const scheduleSavePrefs = preferenceWriter(
+    store,
+    (m) => {
+      if (data) data.meta = m;
+    },
+    (retry) => showAlert("视图偏好保存失败", "重试", retry),
+  );
+  function saveFold(key: string, value: boolean) {
+    folded.set(key, value);
+    scheduleSavePrefs({ foldedWorkspaces: { [key]: value } });
+  }
+  async function refreshAfterSave() {
+    try {
+      await refresh();
+    } catch (e) {
+      list.inert = month.inert = true;
+      showAlert(
+        "已保存，刷新失败 · " + String(e),
+        "重新读取",
+        refreshAfterSave,
+      );
     }
-    prefSaving = true;
-    const foldedObj: Record<string, boolean> = {};
-    for (const [k, v] of folded.entries()) foldedObj[k] = v;
-    const snapshot = {
-      calendarView,
-      taskSort,
-      foldedWorkspaces: foldedObj,
-      showEmptyWorkspaces: showEmpty,
-    };
-    void store
-      .updateMeta((m) => ({
-        ...m,
-        preferences: {
-          ...m.preferences,
-          ...snapshot,
-        },
-      }))
-      .then((updatedMeta) => {
-        if (data) data.meta = updatedMeta;
-      })
-      .catch(() => {
-        // Non-blocking: preference persistence retries on next change.
-      })
-      .finally(() => {
-        prefSaving = false;
-        if (prefDirty) {
-          prefDirty = false;
-          flushPrefs();
-        }
-      });
   }
-  function scheduleSavePrefs() {
-    if (!prefsLoaded) return;
-    clearTimeout(prefTimer);
-    prefTimer = window.setTimeout(flushPrefs, 120);
-  }
-
   const brand = el("strong", "Quiver"),
     count = el("small"),
     nav = el("nav"),
@@ -207,7 +184,7 @@ export function mount(host: HostBridge, name: string) {
   month.className = "calendar";
   const draw = calendar(
     month,
-    edit,
+    (task) => openCalendarTask(task.id),
     (d) => create(null, d),
     (day, items) => {
       const close = btn("关闭", () => dialog.close());
@@ -216,7 +193,7 @@ export function mount(host: HostBridge, name: string) {
         ...items.map((t) => {
           const b = btn(t.title, () => {
             dialog.close();
-            edit(t);
+            openCalendarTask(t.id);
           });
           b.title = t.notes.trim() ? t.title + "\n" + t.notes : t.title;
           b.className = "pick";
@@ -230,7 +207,7 @@ export function mount(host: HostBridge, name: string) {
       initialMode: calendarView,
       onModeChange(mode) {
         calendarView = mode;
-        scheduleSavePrefs();
+        scheduleSavePrefs({ calendarView });
       },
     },
   );
@@ -428,11 +405,7 @@ export function mount(host: HostBridge, name: string) {
         return;
       }
       close();
-      await refresh().catch((e) =>
-        showAlert("已保存，刷新失败 · " + String(e), "重新读取", () =>
-          refresh().catch(error),
-        ),
-      );
+      await refreshAfterSave();
     };
     dialog.showModal();
   }
@@ -453,6 +426,14 @@ export function mount(host: HostBridge, name: string) {
     edit({ ...capture("新任务", workspaceId), title: "", dueAt: date }, true);
   }
 
+  function openCalendarTask(id: string) {
+    const latest = data.items.find((i) => i.id === id);
+    if (!latest || latest.deletedAt) {
+      showAlert("任务已被删除或移走，请重新读取", "重新读取", () => refresh());
+      return;
+    }
+    edit(latest);
+  }
   function edit(i: Task, creating = false) {
     let base: RecordBaseline<Task> | null = creating
       ? null
@@ -587,11 +568,7 @@ export function mount(host: HostBridge, name: string) {
       });
       close();
       notify("已另存为副本");
-      await refresh().catch((e) =>
-        showAlert("已保存，刷新失败 · " + String(e), "重新读取", () =>
-          refresh().catch(error),
-        ),
-      );
+      await refreshAfterSave();
     };
 
     const renderConflict = (
@@ -697,11 +674,7 @@ export function mount(host: HostBridge, name: string) {
             await store.update(latestBase, merged);
             ctx.close();
             notify("已合并并保存");
-            await refresh().catch((e) =>
-              showAlert("已保存，刷新失败 · " + String(e), "重新读取", () =>
-                refresh().catch(error),
-              ),
-            );
+            await refreshAfterSave();
           }),
         );
         mergeBtn.type = "button";
@@ -750,11 +723,7 @@ export function mount(host: HostBridge, name: string) {
               await store.update(latestBase, merged, { allowDeleted: true });
               ctx.close();
               notify("已恢复原任务并保存");
-              await refresh().catch((e) =>
-                showAlert("已保存，刷新失败 · " + String(e), "重新读取", () =>
-                  refresh().catch(error),
-                ),
-              );
+              await refreshAfterSave();
             }),
           );
           restoreBtn.type = "button";
@@ -786,8 +755,7 @@ export function mount(host: HostBridge, name: string) {
         if (creating) {
           await store.create({ ...task, lastModifiedBy: name });
           trash = false;
-          folded.set(ws.value, false);
-          scheduleSavePrefs();
+          saveFold(ws.value, false);
           notify("已添加任务");
         } else {
           await store.update(base!, task);
@@ -843,11 +811,7 @@ export function mount(host: HostBridge, name: string) {
             }
             throw e;
           }
-          await refresh().catch((e) =>
-            showAlert("已保存，刷新失败 · " + String(e), "重新读取", () =>
-              refresh().catch(error),
-            ),
-          );
+          await refreshAfterSave();
         }),
       );
       return n;
@@ -879,11 +843,7 @@ export function mount(host: HostBridge, name: string) {
         error(e);
         return;
       }
-      await refresh().catch((e) =>
-        showAlert("已保存，刷新失败 · " + String(e), "重新读取", () =>
-          refresh().catch(error),
-        ),
-      );
+      await refreshAfterSave();
     };
     title.className = "task";
     title.title = i.notes.trim() ? i.title + "\n" + i.notes : i.title;
@@ -939,7 +899,10 @@ export function mount(host: HostBridge, name: string) {
       meta.append(ws);
     }
     for (const tag of i.tags) {
-      const tagEl = el("span", tag === "cooldown-friendly" ? "冷却期" : "#" + tag);
+      const tagEl = el(
+        "span",
+        tag === "cooldown-friendly" ? "冷却期" : "#" + tag,
+      );
       tagEl.title = "#" + tag;
       meta.append(tagEl);
     }
@@ -969,11 +932,7 @@ export function mount(host: HostBridge, name: string) {
           }
           throw e;
         }
-        await refresh().catch((e) =>
-          showAlert("已保存，刷新失败 · " + String(e), "重新读取", () =>
-            refresh().catch(error),
-          ),
-        );
+        await refreshAfterSave();
         notify("已删除任务", async () => {
           const undoBase: RecordBaseline<Task> = {
             record: saved.record,
@@ -987,11 +946,7 @@ export function mount(host: HostBridge, name: string) {
               { ...saved.record, deletedAt: null },
               { allowDeleted: true },
             );
-            await refresh().catch((e) =>
-              showAlert("已保存，刷新失败 · " + String(e), "重新读取", () =>
-                refresh().catch(error),
-              ),
-            );
+            await refreshAfterSave();
           } catch (e) {
             if (e instanceof StoreWriteError) {
               showAlert(e.message + "，撤销未覆盖更新", "重新读取", () =>
@@ -1008,7 +963,9 @@ export function mount(host: HostBridge, name: string) {
   }
 
   function updateSortMenuState() {
-    for (const b of menu.querySelectorAll<HTMLButtonElement>("button[data-sort]")) {
+    for (const b of menu.querySelectorAll<HTMLButtonElement>(
+      "button[data-sort]",
+    )) {
       const m = b.dataset.sort as TaskSortMode;
       const activeSort = m === taskSort;
       b.setAttribute("aria-checked", String(activeSort));
@@ -1127,12 +1084,14 @@ export function mount(host: HostBridge, name: string) {
               folded.get(key) ??
               (!current && Boolean(w) && Boolean(w?.collapsedDefault))
             );
+        let lastOpen = n.open;
         n.ontoggle = () => {
+          if (n.open === lastOpen) return;
+          lastOpen = n.open;
           if (!q && n.isConnected) {
             const nextFold = !n.open;
             if (folded.get(key) !== nextFold) {
-              folded.set(key, nextFold);
-              scheduleSavePrefs();
+              saveFold(key, nextFold);
             }
           }
         };
@@ -1151,12 +1110,14 @@ export function mount(host: HostBridge, name: string) {
             doneKey = "done:" + key;
           done.className = "completed";
           done.open = !!q || folded.get(doneKey) === false;
+          let lastDone = done.open;
           done.ontoggle = () => {
+            if (done.open === lastDone) return;
+            lastDone = done.open;
             if (!q && done.isConnected) {
               const nextFold = !done.open;
               if (folded.get(doneKey) !== nextFold) {
-                folded.set(doneKey, nextFold);
-                scheduleSavePrefs();
+                saveFold(doneKey, nextFold);
               }
             }
           };
@@ -1173,7 +1134,7 @@ export function mount(host: HostBridge, name: string) {
           (showEmpty ? "收起" : "显示") + "空工作区 · " + empty.length,
           () => {
             showEmpty = !showEmpty;
-            scheduleSavePrefs();
+            scheduleSavePrefs({ showEmptyWorkspaces: showEmpty });
             render();
           },
         );
@@ -1213,14 +1174,26 @@ export function mount(host: HostBridge, name: string) {
   setInterval(checkDate, 1000);
   window.addEventListener("focus", checkDate);
   document.addEventListener("visibilitychange", checkDate);
-  let running = false,
+  let running: Promise<void> | undefined,
     pending = false;
-  async function refresh() {
+  function refresh(): Promise<void> {
     if (running) {
       pending = true;
-      return;
+      return running;
     }
-    running = true;
+    running = (async () => {
+      try {
+        do {
+          pending = false;
+          await readAndRender();
+        } while (pending);
+      } finally {
+        running = undefined;
+      }
+    })();
+    return running;
+  }
+  async function readAndRender() {
     list.setAttribute("aria-busy", "true");
     try {
       data = await store.load();
@@ -1259,6 +1232,7 @@ export function mount(host: HostBridge, name: string) {
       } else {
         showAlert("");
       }
+      list.inert = month.inert = false;
       const state = JSON.stringify([data, active, taskSort, calendarView]);
       if (state !== lastSnapshot) {
         render();
@@ -1266,11 +1240,6 @@ export function mount(host: HostBridge, name: string) {
       }
     } finally {
       list.removeAttribute("aria-busy");
-      running = false;
-      if (pending) {
-        pending = false;
-        void refresh().catch(error);
-      }
     }
   }
   function download(md: boolean) {
@@ -1289,18 +1258,18 @@ export function mount(host: HostBridge, name: string) {
     const f = file.files?.[0];
     if (f)
       f.text()
-        .then((t) =>
-          store.merge(
-            f.name.endsWith(".md")
-              ? parseMarkdown(t, data, name)
-              : JSON.parse(t),
-          ),
-        )
+        .then((t) => store.merge(f.name.endsWith(".md") ? t : JSON.parse(t)))
         .then(async (report) => {
           await refresh();
           if (report.failed.length || report.conflicts.length) {
             showAlert(
-              `导入部分完成：成功 ${report.applied.length}，冲突 ${report.conflicts.length}，失败 ${report.failed.length}`,
+              `导入部分完成：成功 ${report.applied.length}，冲突 ${report.conflicts.length}，失败 ${report.failed.length} · ` +
+                [
+                  ...report.conflicts.map((c) => c.id + " " + c.reason),
+                  ...report.failed.map((f) => f.id + " " + f.error),
+                ]
+                  .slice(0, 3)
+                  .join("；"),
             );
           } else {
             notify(`已导入 ${report.applied.length} 项`);
@@ -1358,7 +1327,7 @@ export function mount(host: HostBridge, name: string) {
     const b = btn(sortLabels[mode], () => {
       taskSort = mode;
       menu.hidden = true;
-      scheduleSavePrefs();
+      scheduleSavePrefs({ taskSort });
       render();
     });
     b.dataset.sort = mode;

@@ -30,8 +30,7 @@ fn config(a: &AppHandle) -> ResultQ<PathBuf> {
 }
 
 fn is_archive_path(p: &Path) -> bool {
-    p.components()
-        .any(|c| c.as_os_str() == "conflicts_archive")
+    p.components().any(|c| c.as_os_str() == "conflicts_archive")
 }
 
 fn setup_state(a: &AppHandle, root: PathBuf, key: String) -> ResultQ<State> {
@@ -43,9 +42,10 @@ fn setup_state(a: &AppHandle, root: PathBuf, key: String) -> ResultQ<State> {
     let mut watch = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
         if let Ok(event) = result {
             if !event.kind.is_access()
-                && event.paths.iter().any(|p| {
-                    !is_archive_path(p) && p.extension().is_some_and(|s| s == "json")
-                })
+                && event
+                    .paths
+                    .iter()
+                    .any(|p| !is_archive_path(p) && p.extension().is_some_and(|s| s == "json"))
             {
                 let _ = app.emit("changed", ());
             }
@@ -90,10 +90,7 @@ fn perform_file_op(
             let exp = expect.ok_or("missing expect")?;
             conditional_write(root, p, v, exp, cfg)
         }
-        "remove" if p.contains(".sync-conflict-") => {
-            remove_with_lock(root, p, cfg)?;
-            Ok(Value::Null)
-        }
+        "remove" if p.contains(".sync-conflict-") => Ok(json!(remove_with_lock(root, p, v, cfg)?)),
         _ => Err("invalid action".into()),
     }
 }

@@ -1,8 +1,5 @@
 import { mount } from "@quiver/ui";
-import type {
-  ConditionalWriteResult,
-  WriteExpectation,
-} from "@quiver/core";
+import type { ConditionalWriteResult, WriteExpectation } from "@quiver/core";
 
 declare const window: Window & {
   __TAURI__: {
@@ -13,12 +10,7 @@ declare const window: Window & {
 
 const { core, event } = window.__TAURI__;
 
-function call<T>(
-  op: string,
-  path = "",
-  value = "",
-  expect?: WriteExpectation,
-) {
+function call<T>(op: string, path = "", value = "", expect?: WriteExpectation) {
   const args: Record<string, unknown> = { op, path, value };
   if (expect !== undefined) args.expect = JSON.parse(JSON.stringify(expect));
   return core.invoke<T>("local", args);
@@ -34,7 +26,7 @@ mount(
       write: (p, v) => call("write", p, v),
       conditionalWrite: (p, v, expect) =>
         call<ConditionalWriteResult>("conditionalWrite", p, v, expect),
-      remove: (p) => call("remove", p),
+      remove: (p, hash) => call("remove", p, hash),
       watch: async (fn) => {
         let timer: number;
         return event.listen("changed", () => {
