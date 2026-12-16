@@ -1,20 +1,32 @@
-import { calendar, datePicker, localDay, remaining } from "./calendar";
+import {
+  calendar,
+  datePicker,
+  localDay,
+  remaining,
+  type CalendarMode,
+} from "./calendar";
 
 import {
-  Store,
-  groups,
-  ddl,
-  cool,
+  applyDraftToLatest,
   capture,
-  space,
+  cool,
+  ddl,
+  diffTasks,
+  groups,
   markdown,
   parseMarkdown,
-  touch,
-  type HostBridge,
-  type Task,
+  space,
+  Store,
+  StoreWriteError,
   type Data,
+  type EditableTaskField,
+  type HostBridge,
+  type RecordBaseline,
+  type Task,
+  type TaskSortMode,
 } from "@quiver/core";
 import "./style.css";
+
 export function mount(host: HostBridge, name: string) {
   const store = new Store(host.storage, name);
   document.body.dataset.host = name;
@@ -62,6 +74,83 @@ export function mount(host: HostBridge, name: string) {
     b.append(icon(k));
     return b;
   }
+
+  let data: Data,
+    active: string | undefined,
+    byDate = false,
+    trash = false,
+    filter = false,
+    soon = false,
+    showEmpty = false,
+    taskSort: TaskSortMode = "default",
+    calendarView: CalendarMode = "week",
+    prefsLoaded = false;
+  const folded = new Map<string, boolean>();
+  const priorities = { low: "低", medium: "中", high: "高", urgent: "紧急" };
+  const sortLabels: Record<TaskSortMode, string> = {
+    default: "默认排序",
+    due: "按截止日期",
+    priority: "按优先级",
+    updated: "按最近更新",
+  };
+  const fieldLabels: Record<EditableTaskField, string> = {
+    title: "标题",
+    notes: "备注",
+    dueAt: "截止日期",
+    priority: "优先级",
+    workspaceId: "工作区",
+    tags: "标签",
+    cooldownFriendly: "冷却期",
+    status: "状态",
+    deletedAt: "删除状态",
+  };
+
+  let prefTimer: number | undefined;
+  let prefSaving = false;
+  let prefDirty = false;
+  function flushPrefs() {
+    if (!data || !prefsLoaded) return;
+    if (prefSaving) {
+      prefDirty = true;
+      return;
+    }
+    prefSaving = true;
+    const foldedObj: Record<string, boolean> = {};
+    for (const [k, v] of folded.entries()) foldedObj[k] = v;
+    const snapshot = {
+      calendarView,
+      taskSort,
+      foldedWorkspaces: foldedObj,
+      showEmptyWorkspaces: showEmpty,
+    };
+    void store
+      .updateMeta((m) => ({
+        ...m,
+        preferences: {
+          ...m.preferences,
+          ...snapshot,
+        },
+      }))
+      .then((updatedMeta) => {
+        if (data) data.meta = updatedMeta;
+      })
+      .catch(() => {
+        // Non-blocking: preference persistence retries on next change.
+      })
+      .finally(() => {
+        prefSaving = false;
+        if (prefDirty) {
+          prefDirty = false;
+          flushPrefs();
+        }
+      });
+  }
+  function scheduleSavePrefs() {
+    if (!prefsLoaded) return;
+    clearTimeout(prefTimer);
+    prefTimer = window.setTimeout(flushPrefs, 120);
+  }
+
   const brand = el("strong", "Quiver"),
     count = el("small"),
     nav = el("nav"),
@@ -129,12 +218,20 @@ export function mount(host: HostBridge, name: string) {
             dialog.close();
             edit(t);
           });
+          b.title = t.notes.trim() ? t.title + "\n" + t.notes : t.title;
           b.className = "pick";
           return b;
         }),
         close,
       );
       dialog.showModal();
+    },
+    {
+      initialMode: calendarView,
+      onModeChange(mode) {
+        calendarView = mode;
+        scheduleSavePrefs();
+      },
     },
   );
   function highlightDay(target: EventTarget | null) {
@@ -164,20 +261,98 @@ export function mount(host: HostBridge, name: string) {
     dialog,
   );
   info.setAttribute("role", "alert");
-  let showEmpty = false;
+
+  function showAlert(
+    message: string,
+    actionLabel?: string,
+    actionFn?: () => unknown,
+  ) {
+    info.replaceChildren();
+    if (!message) return;
+    info.append(el("span", message));
+    if (actionLabel && actionFn) {
+      const retry = btn(actionLabel, actionFn);
+      retry.className = "alert-action";
+      info.append(retry);
+    }
+  }
 
   const error = (e: unknown) => {
-    info.textContent = String(e);
+    showAlert(String(e));
   };
   function btn(text: string, run: () => unknown) {
     const n = el("button", text);
     n.onclick = () => Promise.resolve().then(run).catch(error);
     return n;
   }
+
+  async function copyText(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      notify("已复制草稿");
+      return;
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.append(ta);
+      ta.select();
+      try {
+        document.execCommand("copy");
+        notify("已复制草稿");
+      } catch {
+        notify("复制失败，请手动选中表单内容");
+      } finally {
+        ta.remove();
+      }
+    }
+  }
+
+  function formatFieldValue(field: EditableTaskField, value: unknown): string {
+    if (value === null || value === undefined || value === "") return "（空）";
+    if (field === "priority")
+      return priorities[value as Task["priority"]] ?? String(value);
+    if (field === "workspaceId") {
+      const w = data?.workspaces.find((x) => x.id === value && !x.deletedAt);
+      return w?.name ?? "待办区";
+    }
+    if (field === "tags") {
+      const arr = Array.isArray(value) ? value : [];
+      return arr.length ? arr.map((t) => "#" + t).join(" ") : "（无）";
+    }
+    if (field === "cooldownFriendly") return value ? "是" : "否";
+    if (field === "status") {
+      const map: Record<string, string> = {
+        inbox: "待办",
+        todo: "待办",
+        in_progress: "进行中",
+        done: "已完成",
+        archived: "已归档",
+      };
+      return map[String(value)] ?? String(value);
+    }
+    if (field === "deletedAt") return value ? "已删除" : "正常";
+    return String(value);
+  }
+
   function modal(
     title: string,
     fields: HTMLElement[],
-    submit: () => Promise<void>,
+    submit: () => Promise<unknown>,
+    options?: {
+      onError?: (
+        err: unknown,
+        ctx: {
+          failure: HTMLElement;
+          ok: HTMLButtonElement;
+          form: HTMLFormElement;
+          close: () => void;
+        },
+      ) => boolean;
+      extraSection?: HTMLElement;
+      draftText?: () => string;
+    },
   ) {
     const form = el("form"),
       ok = el("button", "保存"),
@@ -186,6 +361,9 @@ export function mount(host: HostBridge, name: string) {
     const actions = el("footer");
     const failure = el("aside");
     failure.role = "alert";
+    const draftTools = el("div");
+    draftTools.className = "draft-tools";
+    draftTools.hidden = true;
     actions.append(cancel, ok);
     ok.className = "primary";
     form.append(
@@ -205,7 +383,9 @@ export function mount(host: HostBridge, name: string) {
         label.append(f);
         return label;
       }),
+      ...(options?.extraSection ? [options.extraSection] : []),
       failure,
+      draftTools,
       actions,
     );
     dialog.replaceChildren(form);
@@ -217,24 +397,42 @@ export function mount(host: HostBridge, name: string) {
     dialog.oncancel = (e) => {
       if (ok.disabled) e.preventDefault();
     };
+    const close = () => {
+      dialog.oncancel = null;
+      dialog.close();
+    };
     form.onsubmit = async (e) => {
       e.preventDefault();
       if (ok.disabled) return;
       failure.textContent = "";
+      draftTools.hidden = true;
+      draftTools.replaceChildren();
       ok.textContent = "保存中…";
       ok.disabled = form.inert = true;
       try {
         await submit();
       } catch (err) {
         ok.disabled = form.inert = false;
+        if (options?.onError?.(err, { failure, ok, form, close })) {
+          return;
+        }
         failure.textContent = "保存失败 · " + String(err);
         ok.textContent = "重试";
+        if (options?.draftText) {
+          const copyBtn = btn("复制草稿", () => copyText(options.draftText!()));
+          copyBtn.type = "button";
+          draftTools.replaceChildren(copyBtn);
+          draftTools.hidden = false;
+        }
         ok.focus();
         return;
       }
-      dialog.oncancel = null;
-      dialog.close();
-      await refresh().catch((e) => error("已保存，刷新失败 · " + String(e)));
+      close();
+      await refresh().catch((e) =>
+        showAlert("已保存，刷新失败 · " + String(e), "重新读取", () =>
+          refresh().catch(error),
+        ),
+      );
     };
     dialog.showModal();
   }
@@ -246,14 +444,7 @@ export function mount(host: HostBridge, name: string) {
     n.setAttribute("aria-label", label);
     return n;
   }
-  let data: Data,
-    active: string | undefined,
-    byDate = false,
-    trash = false,
-    filter = false,
-    soon = false;
-  const folded = new Map<string, boolean>();
-  const priorities = { low: "低", medium: "中", high: "高", urgent: "紧急" };
+
   function create(
     workspaceId: string | null = null,
     date: string | null = null,
@@ -261,7 +452,13 @@ export function mount(host: HostBridge, name: string) {
     if (!data || dialog.open) return;
     edit({ ...capture("新任务", workspaceId), title: "", dueAt: date }, true);
   }
+
   function edit(i: Task, creating = false) {
+    let base: RecordBaseline<Task> | null = creating
+      ? null
+      : store.baselineOf(i);
+    let lastConflictRev: number | null = null;
+
     const title = input("标题", i.title),
       notes = el("textarea"),
       due = datePicker(i.dueAt),
@@ -276,15 +473,20 @@ export function mount(host: HostBridge, name: string) {
     label.append(flag);
     notes.value = i.notes;
     notes.placeholder = "备注";
-    for (const { w } of groups(data))
-      ws.add(
-        new Option(
-          w?.name ?? "待办区",
-          w?.id ?? "",
-          false,
-          w?.id === i.workspaceId,
-        ),
-      );
+    const fillWorkspaceSelect = (selectedId: string | null) => {
+      ws.replaceChildren();
+      for (const { w } of groups(data))
+        ws.add(
+          new Option(
+            w?.name ?? "待办区",
+            w?.id ?? "",
+            false,
+            w?.id === selectedId,
+          ),
+        );
+    };
+    fillWorkspaceSelect(i.workspaceId);
+
     const priority = el("select"),
       extra = el("details");
     priority.title = "优先级";
@@ -307,60 +509,345 @@ export function mount(host: HostBridge, name: string) {
       wrap.append(field);
       pair.append(wrap);
     }
+
+    const conflictBox = el("section");
+    conflictBox.className = "conflict";
+    conflictBox.hidden = true;
+
+    const buildDraft = (): Task => {
+      const source = base?.record ?? i;
+      return {
+        ...source,
+        title: title.value.trim(),
+        priority: priority.value as Task["priority"],
+        notes: notes.value,
+        dueAt: due.value(),
+        tags: tags.value
+          .split(/[,，]/)
+          .map((t) => t.trim())
+          .filter(Boolean),
+        cooldownFriendly: flag.checked,
+        workspaceId: ws.value || null,
+        status:
+          source.status === "inbox" || source.status === "todo"
+            ? ws.value
+              ? ("todo" as const)
+              : ("inbox" as const)
+            : source.status,
+      };
+    };
+
+    const draftText = () => {
+      const d = buildDraft();
+      return [
+        "标题: " + d.title,
+        d.dueAt ? "截止: " + d.dueAt : "",
+        "优先级: " + priorities[d.priority],
+        d.tags.length ? "标签: " + d.tags.join(", ") : "",
+        d.notes ? "备注:\n" + d.notes : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+    };
+
+    const reloadFormFrom = (latest: Task, latestHash: string) => {
+      base = {
+        record: structuredClone(latest),
+        revision: latest.revision,
+        hash: latestHash,
+        deletedAt: latest.deletedAt,
+      };
+      lastConflictRev = null;
+      title.value = latest.title;
+      notes.value = latest.notes;
+      tags.value = latest.tags.join(", ");
+      priority.value = latest.priority;
+      flag.checked = latest.cooldownFriendly;
+      fillWorkspaceSelect(latest.workspaceId);
+      const nextDue = datePicker(latest.dueAt);
+      due.group.replaceWith(nextDue.group);
+      due.group = nextDue.group;
+      due.value = nextDue.value;
+      conflictBox.hidden = true;
+      conflictBox.replaceChildren();
+      title.focus();
+    };
+
+    const saveAsCopy = async (close: () => void) => {
+      const d = buildDraft();
+      const fresh = capture(d.title || "新任务副本", d.workspaceId);
+      await store.create({
+        ...fresh,
+        priority: d.priority,
+        notes: d.notes,
+        dueAt: d.dueAt,
+        tags: d.tags,
+        cooldownFriendly: d.cooldownFriendly,
+        lastModifiedBy: name,
+      });
+      close();
+      notify("已另存为副本");
+      await refresh().catch((e) =>
+        showAlert("已保存，刷新失败 · " + String(e), "重新读取", () =>
+          refresh().catch(error),
+        ),
+      );
+    };
+
+    const renderConflict = (
+      err: StoreWriteError,
+      ctx: {
+        failure: HTMLElement;
+        ok: HTMLButtonElement;
+        form: HTMLFormElement;
+        close: () => void;
+      },
+    ) => {
+      const latest = err.parseTask();
+      const latestHash = err.currentHash;
+      const thirdChange =
+        lastConflictRev !== null &&
+        latest !== null &&
+        latest.revision !== lastConflictRev;
+      lastConflictRev = latest?.revision ?? null;
+      const draft = buildDraft();
+
+      conflictBox.replaceChildren();
+      conflictBox.hidden = false;
+
+      const heading = el(
+        "strong",
+        err.reason === "deleted"
+          ? "此任务已在另一端删除"
+          : "此任务已在另一端更新",
+      );
+      const sub = el(
+        "small",
+        err.reason === "deleted"
+          ? thirdChange
+            ? "核对期间任务状态再次变化，请重新确认"
+            : "原任务已删除，旧编辑不会自动复活原任务"
+          : thirdChange && latest
+            ? `核对期间出现新版本（v${latest.revision}），请重新核对差异`
+            : latest && base
+              ? `打开时 v${base.revision} → 另一端最新 v${latest.revision}（${latest.lastModifiedBy}）`
+              : err.message,
+      );
+      conflictBox.append(heading, sub);
+
+      if (latest && base) {
+        const diffs = diffTasks(base.record, latest, draft);
+        if (diffs.length) {
+          const listDiff = el("dl");
+          listDiff.className = "diff";
+          for (const d of diffs) {
+            const dt = el("dt", fieldLabels[d.field]);
+            if (d.bothChanged) dt.append(el("em", "双方改动"));
+            const dd = el("dd");
+            const rRow = el(
+              "div",
+              "最新：" + formatFieldValue(d.field, d.latest),
+            );
+            const lRow = el(
+              "div",
+              "草稿：" + formatFieldValue(d.field, d.draft),
+            );
+            dd.append(rRow, lRow);
+            listDiff.append(dt, dd);
+          }
+          conflictBox.append(listDiff);
+        }
+      }
+
+      const actionsRow = el("div");
+      actionsRow.className = "conflict-actions";
+
+      const runResolution = async (fn: () => Promise<void>) => {
+        ctx.failure.textContent = "";
+        ctx.ok.disabled = ctx.form.inert = true;
+        try {
+          await fn();
+        } catch (err2) {
+          ctx.ok.disabled = ctx.form.inert = false;
+          if (
+            err2 instanceof StoreWriteError &&
+            (err2.reason === "conflict" || err2.reason === "deleted")
+          ) {
+            renderConflict(err2, ctx);
+            return;
+          }
+          ctx.failure.textContent = "保存失败 · " + String(err2);
+        }
+      };
+
+      if (err.reason === "conflict" && latest && latestHash && base) {
+        const mergeBtn = btn("合并并保存", () =>
+          runResolution(async () => {
+            const merged = applyDraftToLatest(
+              base!.record,
+              latest,
+              buildDraft(),
+            );
+            const latestBase: RecordBaseline<Task> = {
+              record: latest,
+              revision: latest.revision,
+              hash: latestHash,
+              deletedAt: latest.deletedAt,
+            };
+            await store.update(latestBase, merged);
+            ctx.close();
+            notify("已合并并保存");
+            await refresh().catch((e) =>
+              showAlert("已保存，刷新失败 · " + String(e), "重新读取", () =>
+                refresh().catch(error),
+              ),
+            );
+          }),
+        );
+        mergeBtn.type = "button";
+        mergeBtn.className = "primary";
+
+        const loadBtn = btn("载入最新继续编辑", () => {
+          reloadFormFrom(latest, latestHash);
+          ctx.ok.textContent = "保存";
+        });
+        loadBtn.type = "button";
+
+        const keepRemoteBtn = btn("采用另一端最新", async () => {
+          ctx.close();
+          notify("已保留另一端最新");
+          await refresh().catch(error);
+        });
+        keepRemoteBtn.type = "button";
+
+        const copyAsNewBtn = btn("另存为副本", () =>
+          runResolution(() => saveAsCopy(ctx.close)),
+        );
+        copyAsNewBtn.type = "button";
+
+        actionsRow.append(mergeBtn, loadBtn, keepRemoteBtn, copyAsNewBtn);
+      } else if (err.reason === "deleted") {
+        const copyAsNewBtn = btn("另存为副本", () =>
+          runResolution(() => saveAsCopy(ctx.close)),
+        );
+        copyAsNewBtn.type = "button";
+        copyAsNewBtn.className = "primary";
+        actionsRow.append(copyAsNewBtn);
+
+        if (latest && latestHash && base) {
+          const restoreBtn = btn("恢复原任务并保存", () =>
+            runResolution(async () => {
+              const merged = {
+                ...applyDraftToLatest(base!.record, latest, buildDraft()),
+                deletedAt: null,
+              };
+              const latestBase: RecordBaseline<Task> = {
+                record: latest,
+                revision: latest.revision,
+                hash: latestHash,
+                deletedAt: latest.deletedAt,
+              };
+              await store.update(latestBase, merged, { allowDeleted: true });
+              ctx.close();
+              notify("已恢复原任务并保存");
+              await refresh().catch((e) =>
+                showAlert("已保存，刷新失败 · " + String(e), "重新读取", () =>
+                  refresh().catch(error),
+                ),
+              );
+            }),
+          );
+          restoreBtn.type = "button";
+          actionsRow.append(restoreBtn);
+        }
+
+        const discardBtn = btn("放弃修改", async () => {
+          ctx.close();
+          await refresh().catch(error);
+        });
+        discardBtn.type = "button";
+        actionsRow.append(discardBtn);
+      }
+
+      const copyDraftBtn = btn("复制草稿", () => copyText(draftText()));
+      copyDraftBtn.type = "button";
+      actionsRow.append(copyDraftBtn);
+
+      conflictBox.append(actionsRow);
+      ctx.ok.textContent = "重试";
+      conflictBox.scrollIntoView({ block: "nearest" });
+    };
+
     modal(
       creating ? "添加任务" : "编辑任务",
       [title, due.group, pair, extra],
       async () => {
-        const task = {
-          ...i,
-          title: title.value.trim(),
-          priority: priority.value as Task["priority"],
-          notes: notes.value,
-          dueAt: due.value(),
-          tags: tags.value
-            .split(/[,，]/)
-            .map((t) => t.trim())
-            .filter(Boolean),
-          cooldownFriendly: flag.checked,
-          workspaceId: ws.value || null,
-          status:
-            i.status === "inbox" || i.status === "todo"
-              ? ws.value
-                ? ("todo" as const)
-                : ("inbox" as const)
-              : i.status,
-        };
+        const task = buildDraft();
         if (creating) {
-          await store.save({ ...task, lastModifiedBy: name });
+          await store.create({ ...task, lastModifiedBy: name });
           trash = false;
           folded.set(ws.value, false);
+          scheduleSavePrefs();
           notify("已添加任务");
-        } else await store.save(touch(task, name));
+        } else {
+          await store.update(base!, task);
+        }
+      },
+      {
+        extraSection: conflictBox,
+        draftText,
+        onError(err, ctx) {
+          if (
+            err instanceof StoreWriteError &&
+            (err.reason === "conflict" || err.reason === "deleted")
+          ) {
+            renderConflict(err, ctx);
+            return true;
+          }
+          return false;
+        },
       },
     );
     title.focus();
   }
-  async function save(i: Task) {
-    await store.save(touch(i, name));
-    await refresh();
-  }
+
   function isNear(day: string) {
     return remaining(day) <= data.meta.preferences.ddlSoonDays;
   }
+
   function row(i: Task) {
     const n = el("article"),
       box = el("section");
     if (i.deletedAt) {
       n.className = "deleted";
-      box.append(
-        el("span", i.title),
-        el("small", "删除于 " + localDay(i.deletedAt)),
-      );
+      const deletedTitle = el("span", i.title);
+      deletedTitle.title = i.title;
+      box.append(deletedTitle, el("small", "删除于 " + localDay(i.deletedAt)));
       n.append(
         box,
         btn("恢复", async () => {
-          await save({ ...i, deletedAt: null });
-          notify("已恢复任务");
+          const base = store.baselineOf(i);
+          try {
+            await store.update(
+              base,
+              { ...i, deletedAt: null },
+              { allowDeleted: true },
+            );
+            notify("已恢复任务");
+          } catch (e) {
+            if (e instanceof StoreWriteError) {
+              showAlert(e.message + "，请刷新后确认", "重新读取", () =>
+                refresh().catch(error),
+              );
+              return;
+            }
+            throw e;
+          }
+          await refresh().catch((e) =>
+            showAlert("已保存，刷新失败 · " + String(e), "重新读取", () =>
+              refresh().catch(error),
+            ),
+          );
         }),
       );
       return n;
@@ -372,27 +859,34 @@ export function mount(host: HostBridge, name: string) {
     check.checked = i.status === "done";
     check.onchange = async () => {
       check.disabled = true;
+      const base = store.baselineOf(i);
       try {
-        await store.save(
-          touch(
-            {
-              ...i,
-              status: check.checked ? "done" : i.workspaceId ? "todo" : "inbox",
-              completedAt: check.checked ? new Date().toISOString() : null,
-            },
-            name,
-          ),
-        );
+        await store.update(base, {
+          ...i,
+          status: check.checked ? "done" : i.workspaceId ? "todo" : "inbox",
+          completedAt: check.checked ? new Date().toISOString() : null,
+        });
       } catch (e) {
         check.checked = i.status === "done";
         check.disabled = false;
+        if (e instanceof StoreWriteError) {
+          showAlert(e.message + "，已阻止覆盖", "重新读取", () =>
+            refresh().catch(error),
+          );
+          await refresh().catch(error);
+          return;
+        }
         error(e);
         return;
       }
-      await refresh().catch(error);
+      await refresh().catch((e) =>
+        showAlert("已保存，刷新失败 · " + String(e), "重新读取", () =>
+          refresh().catch(error),
+        ),
+      );
     };
     title.className = "task";
-    title.title = i.notes || i.title;
+    title.title = i.notes.trim() ? i.title + "\n" + i.notes : i.title;
     title.append(el("span", i.title));
     if (i.notes.trim()) {
       const note = icon("note");
@@ -444,10 +938,11 @@ export function mount(host: HostBridge, name: string) {
       ws.title = w?.name ?? "待办区";
       meta.append(ws);
     }
-    for (const tag of i.tags)
-      meta.append(
-        el("span", tag === "cooldown-friendly" ? "冷却期" : "#" + tag),
-      );
+    for (const tag of i.tags) {
+      const tagEl = el("span", tag === "cooldown-friendly" ? "冷却期" : "#" + tag);
+      tagEl.title = "#" + tag;
+      meta.append(tagEl);
+    }
     if (meta.children.length) box.append(meta);
     const rank = el("small", priorities[i.priority]);
     rank.className = "rank " + i.priority;
@@ -457,19 +952,75 @@ export function mount(host: HostBridge, name: string) {
       box,
       rank,
       action("trash", "删除任务", async () => {
-        await save({ ...i, deletedAt: new Date().toISOString() });
+        const base = store.baselineOf(i);
+        let saved: { record: Task; hash: string };
+        try {
+          saved = await store.update(base, {
+            ...i,
+            deletedAt: new Date().toISOString(),
+          });
+        } catch (e) {
+          if (e instanceof StoreWriteError) {
+            showAlert(e.message + "，请刷新后确认", "重新读取", () =>
+              refresh().catch(error),
+            );
+            await refresh().catch(error);
+            return;
+          }
+          throw e;
+        }
+        await refresh().catch((e) =>
+          showAlert("已保存，刷新失败 · " + String(e), "重新读取", () =>
+            refresh().catch(error),
+          ),
+        );
         notify("已删除任务", async () => {
-          const old = data.items.find((t) => t.id === i.id);
-          if (old?.deletedAt) await save({ ...old, deletedAt: null });
+          const undoBase: RecordBaseline<Task> = {
+            record: saved.record,
+            revision: saved.record.revision,
+            hash: saved.hash,
+            deletedAt: saved.record.deletedAt,
+          };
+          try {
+            await store.update(
+              undoBase,
+              { ...saved.record, deletedAt: null },
+              { allowDeleted: true },
+            );
+            await refresh().catch((e) =>
+              showAlert("已保存，刷新失败 · " + String(e), "重新读取", () =>
+                refresh().catch(error),
+              ),
+            );
+          } catch (e) {
+            if (e instanceof StoreWriteError) {
+              showAlert(e.message + "，撤销未覆盖更新", "重新读取", () =>
+                refresh().catch(error),
+              );
+              return;
+            }
+            throw e;
+          }
         });
       }),
     );
     return n;
   }
+
+  function updateSortMenuState() {
+    for (const b of menu.querySelectorAll<HTMLButtonElement>("button[data-sort]")) {
+      const m = b.dataset.sort as TaskSortMode;
+      const activeSort = m === taskSort;
+      b.setAttribute("aria-checked", String(activeSort));
+      b.textContent = (activeSort ? "✓ " : "　 ") + sortLabels[m];
+    }
+  }
+
   function render() {
     if (!data) return;
     entry.disabled = false;
     draw(data.items);
+    updateSortMenuState();
     const q = search.value.trim().toLowerCase();
     const todo = data.items.filter(
       (i) => !i.deletedAt && !["done", "archived"].includes(i.status),
@@ -533,15 +1084,40 @@ export function mount(host: HostBridge, name: string) {
       }
     } else {
       const empty: HTMLElement[] = [];
-      for (const { w, items } of groups(data, active)) {
+      for (const { w, items } of groups(data, active, taskSort)) {
         const key = w?.id ?? "",
           current = key === active,
-          name = w?.name ?? "待办区",
-          visible = rows(items, name);
+          wsName = w?.name ?? "待办区",
+          visible = rows(items, wsName);
         if (!visible.length && (filter || q || !w)) continue;
+        const orcaId = w?.bindings.find(
+          (b) => b.type === "orca-workspace",
+        )?.workspaceId;
+
+        // Empty workspace has no collapsible children: render without expand chevron.
+        if (w && !visible.length) {
+          const rowEl = el("div");
+          rowEl.className = "workspace-empty" + (current ? " active" : "");
+          const titleSpan = el("span", wsName);
+          titleSpan.title = wsName;
+          rowEl.append(icon("folder"), titleSpan);
+          if (current) rowEl.append(el("em", "当前"));
+          rowEl.append(el("small", "0"));
+          if (orcaId && host.open) {
+            const jump = btn("↗", () => host.open!(orcaId));
+            jump.title = "打开 " + wsName;
+            jump.setAttribute("aria-label", jump.title);
+            rowEl.append(jump);
+          }
+          rowEl.append(action("plus", "添加到 " + wsName, () => create(w.id)));
+          if (!current && !q) empty.push(rowEl);
+          else list.append(rowEl);
+          continue;
+        }
+
         const n = el("details"),
           s = summary(
-            name,
+            wsName,
             visible.filter((i) => i.status !== "done").length,
             w ? "folder" : "inbox",
           );
@@ -549,19 +1125,22 @@ export function mount(host: HostBridge, name: string) {
           ? true
           : !(
               folded.get(key) ??
-              (!current && w && (w.collapsedDefault || !visible.length))
+              (!current && Boolean(w) && Boolean(w?.collapsedDefault))
             );
         n.ontoggle = () => {
-          if (!q && n.isConnected) folded.set(key, !n.open);
+          if (!q && n.isConnected) {
+            const nextFold = !n.open;
+            if (folded.get(key) !== nextFold) {
+              folded.set(key, nextFold);
+              scheduleSavePrefs();
+            }
+          }
         };
         n.classList.toggle("active", current);
         if (current) s.insertBefore(el("em", "当前"), s.lastChild);
-        const id = w?.bindings.find(
-          (b) => b.type === "orca-workspace",
-        )?.workspaceId;
-        if (id && host.open) {
-          const jump = btn("↗", () => host.open!(id));
-          jump.title = "打开 " + name;
+        if (orcaId && host.open) {
+          const jump = btn("↗", () => host.open!(orcaId));
+          jump.title = "打开 " + wsName;
           jump.setAttribute("aria-label", jump.title);
           s.append(jump);
         }
@@ -573,7 +1152,13 @@ export function mount(host: HostBridge, name: string) {
           done.className = "completed";
           done.open = !!q || folded.get(doneKey) === false;
           done.ontoggle = () => {
-            if (!q && done.isConnected) folded.set(doneKey, !done.open);
+            if (!q && done.isConnected) {
+              const nextFold = !done.open;
+              if (folded.get(doneKey) !== nextFold) {
+                folded.set(doneKey, nextFold);
+                scheduleSavePrefs();
+              }
+            }
           };
           done.append(
             el("summary", "已完成 · " + completed.length),
@@ -581,18 +1166,14 @@ export function mount(host: HostBridge, name: string) {
           );
           n.append(done);
         }
-        if (!visible.length && w) {
-          const add = action("plus", "添加到 " + name, () => create(w.id));
-          s.append(add);
-        }
-        if (w && !current && !visible.length && !q) empty.push(n);
-        else list.append(n);
+        list.append(n);
       }
       if (empty.length) {
         const more = btn(
           (showEmpty ? "收起" : "显示") + "空工作区 · " + empty.length,
           () => {
             showEmpty = !showEmpty;
+            scheduleSavePrefs();
             render();
           },
         );
@@ -643,6 +1224,17 @@ export function mount(host: HostBridge, name: string) {
     list.setAttribute("aria-busy", "true");
     try {
       data = await store.load();
+      if (!prefsLoaded) {
+        const prefs = data.meta.preferences;
+        calendarView = prefs.calendarView;
+        taskSort = prefs.taskSort;
+        showEmpty = prefs.showEmptyWorkspaces;
+        for (const [k, v] of Object.entries(prefs.foldedWorkspaces)) {
+          folded.set(k, v);
+        }
+        draw.setMode(calendarView);
+        prefsLoaded = true;
+      }
       const ctx = await host.context?.();
       for (const s of ctx?.spaces ?? []) {
         let w = data.workspaces.find((w) =>
@@ -651,24 +1243,23 @@ export function mount(host: HostBridge, name: string) {
           ),
         );
         if (!w) {
-          w = space(s.name);
-          w.bindings.push({
-            type: "orca-workspace",
-            workspaceId: s.id,
-            path: s.path,
-          });
-          await store.save(w);
-          data.workspaces.push(w);
+          const ensured = await store.ensureOrcaWorkspace(s);
+          w = ensured.workspace;
+          if (!data.workspaces.some((x) => x.id === w!.id)) {
+            data.workspaces.push(w);
+          }
         }
         if (ctx?.active === s.id && active !== w.id) {
           active = w.id;
-          folded.set(active, false);
+          if (!folded.has(active)) folded.set(active, false);
         }
       }
-      info.textContent = store.conflicts.length
-        ? "待核对同步冲突 " + store.conflicts.join(", ")
-        : "";
-      const state = JSON.stringify([data, active]);
+      if (store.conflicts.length) {
+        showAlert("待核对同步冲突 " + store.conflicts.join(", "));
+      } else {
+        showAlert("");
+      }
+      const state = JSON.stringify([data, active, taskSort, calendarView]);
       if (state !== lastSnapshot) {
         render();
         lastSnapshot = state;
@@ -705,7 +1296,16 @@ export function mount(host: HostBridge, name: string) {
               : JSON.parse(t),
           ),
         )
-        .then(refresh)
+        .then(async (report) => {
+          await refresh();
+          if (report.failed.length || report.conflicts.length) {
+            showAlert(
+              `导入部分完成：成功 ${report.applied.length}，冲突 ${report.conflicts.length}，失败 ${report.failed.length}`,
+            );
+          } else {
+            notify(`已导入 ${report.applied.length} 项`);
+          }
+        })
         .catch(error);
     file.value = "";
   };
@@ -750,16 +1350,39 @@ export function mount(host: HostBridge, name: string) {
   document.addEventListener("click", (e) => {
     if (!more.contains(e.target as Node)) menu.hidden = true;
   });
+
+  const sortSection = el("div");
+  sortSection.className = "menu-group";
+  sortSection.append(el("small", "任务排序"));
+  for (const mode of ["default", "due", "priority", "updated"] as const) {
+    const b = btn(sortLabels[mode], () => {
+      taskSort = mode;
+      menu.hidden = true;
+      scheduleSavePrefs();
+      render();
+    });
+    b.dataset.sort = mode;
+    b.setAttribute("role", "menuitemradio");
+    sortSection.append(b);
+  }
+
   menu.append(
     btn("新建工作区", () => {
       const n = input("名称");
-      modal("新工作区", [n], () => store.save(space(n.value)));
+      n.required = true;
+      n.pattern = ".*\\S.*";
+      modal("新工作区", [n], async () => {
+        const s = space(n.value.trim());
+        s.lastModifiedBy = name;
+        await store.create(s);
+      });
     }),
     btn("回收站", () => {
       trash = true;
       byDate = soon = filter = false;
       render();
     }),
+    sortSection,
     btn("导出 JSON", () => download(false)),
     btn("导出 Markdown", () => download(true)),
     btn("导入文件", () => file.click()),
@@ -798,5 +1421,4 @@ export function mount(host: HostBridge, name: string) {
     .watch(() => refresh().catch(error))
     .then(() => refresh())
     .catch(error);
-  if (host.context) setInterval(() => refresh().catch(error), 10000);
 }

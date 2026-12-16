@@ -85,14 +85,18 @@ export function datePicker(original: string | null) {
     },
   };
 }
+export type CalendarMode = "week" | "month" | "closed";
 export function calendar(
   root: HTMLElement,
   open: (t: Task) => void,
   add: (day: string) => void,
   choose: (day: string, items: Task[]) => void,
+  options?: {
+    initialMode?: CalendarMode;
+    onModeChange?: (mode: CalendarMode) => void;
+  },
 ) {
-  type Mode = "week" | "month" | "closed";
-  let mode: Mode = "week",
+  let mode: CalendarMode = options?.initialMode ?? "week",
     anchor: Date | undefined,
     items: Task[] = [];
   const head = document.createElement("div"),
@@ -186,7 +190,10 @@ export function calendar(
       ["closed", "−", "折叠日历"],
     ] as const) {
       const b = button(text, label, () => {
-        mode = key;
+        if (mode !== key) {
+          mode = key;
+          options?.onModeChange?.(mode);
+        }
       });
       b.setAttribute("aria-pressed", String(mode === key));
       if (key === "closed" && grid.hidden) b.hidden = true;
@@ -280,5 +287,13 @@ export function calendar(
       if (focusDay && !b.tabIndex) b.focus();
     }
   }
-  return draw;
+  return Object.assign(draw, {
+    setMode(next: CalendarMode) {
+      if (mode !== next) {
+        mode = next;
+        draw();
+      }
+    },
+    getMode: () => mode,
+  });
 }

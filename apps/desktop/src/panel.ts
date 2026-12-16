@@ -1,21 +1,37 @@
 import { mount } from "@quiver/ui";
+import type {
+  ConditionalWriteResult,
+  WriteExpectation,
+} from "@quiver/core";
+
 declare const window: Window & {
   __TAURI__: {
     core: { invoke<T>(cmd: string, args: unknown): Promise<T> };
     event: { listen(key: string, fn: () => void): Promise<() => void> };
   };
 };
+
 const { core, event } = window.__TAURI__;
-function call<T>(op: string, path = "", value = "") {
-  return core.invoke<T>("local", { op, path, value });
+
+function call<T>(
+  op: string,
+  path = "",
+  value = "",
+  expect?: WriteExpectation,
+) {
+  return core.invoke<T>("local", { op, path, value, expect });
 }
+
 event.listen("capture", () => document.getElementById("add-task")?.click());
+
 mount(
   {
     storage: {
       list: (p) => call("list", p),
       read: (p) => call("read", p),
       write: (p, v) => call("write", p, v),
+      conditionalWrite: (p, v, expect) =>
+        call<ConditionalWriteResult>("conditionalWrite", p, v, expect),
       remove: (p) => call("remove", p),
       watch: async (fn) => {
         let timer: number;

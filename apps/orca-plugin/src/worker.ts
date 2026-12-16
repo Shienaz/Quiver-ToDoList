@@ -1,11 +1,52 @@
+import type { WriteExpectation } from "@quiver/core";
 import { NodeFsAdapter } from "@quiver/core/node";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { OrcaWorkerApi } from "orca/worker";
+
+function validateExpect(raw: unknown): WriteExpectation {
+  if (!raw || typeof raw !== "object") throw Error("invalid expect");
+  const obj = raw as Record<string, unknown>;
+  if (obj.mode === "create" || obj.mode === "unconditional") {
+    return { mode: obj.mode };
+  }
+  if (obj.mode === "update") {
+    if (
+      typeof obj.revision !== "number" ||
+      !Number.isInteger(obj.revision) ||
+      obj.revision < 0
+    ) {
+      throw Error("invalid revision");
+    }
+    return {
+      mode: "update",
+      revision: obj.revision,
+      hash: typeof obj.hash === "string" ? obj.hash : undefined,
+      baseDeletedAt:
+        typeof obj.baseDeletedAt === "string" || obj.baseDeletedAt === null
+          ? obj.baseDeletedAt
+          : undefined,
+      allowDeleted:
+        typeof obj.allowDeleted === "boolean" ? obj.allowDeleted : undefined,
+    };
+  }
+  throw Error("invalid expect mode");
+}
+
 export default function activate(orca: OrcaWorkerApi) {
   let adapter: NodeFsAdapter | undefined, stop: (() => void) | undefined;
   orca.panels.handle("quiver.rpc", async (input) => {
-    const { op, path, value } = input as Record<string, string>;
+    const {
+      op,
+      path = "",
+      value = "",
+      expect,
+    } = input as {
+      op: string;
+      path?: string;
+      value?: string;
+      expect?: unknown;
+    };
     const root = String(
       (await orca.storage.get("root")) || join(homedir(), "QuiverTasks"),
     );
@@ -54,6 +95,10 @@ export default function activate(orca: OrcaWorkerApi) {
       JSON.parse(value);
       await fs.write(path, value);
       return null;
+    }
+    if (op === "conditionalWrite") {
+      JSON.parse(value);
+      return fs.conditionalWrite(path, value, validateExpect(expect));
     }
     if (op === "remove" && path.includes(".sync-conflict-")) {
       await fs.remove(path);
