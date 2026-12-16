@@ -19,7 +19,9 @@ function call<T>(
   value = "",
   expect?: WriteExpectation,
 ) {
-  return core.invoke<T>("local", { op, path, value, expect });
+  const args: Record<string, unknown> = { op, path, value };
+  if (expect !== undefined) args.expect = JSON.parse(JSON.stringify(expect));
+  return core.invoke<T>("local", args);
 }
 
 event.listen("capture", () => document.getElementById("add-task")?.click());

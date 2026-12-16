@@ -98,7 +98,8 @@ export default function activate(orca: OrcaWorkerApi) {
     }
     if (op === "conditionalWrite") {
       JSON.parse(value);
-      return fs.conditionalWrite(path, value, validateExpect(expect));
+      const res = await fs.conditionalWrite(path, value, validateExpect(expect));
+      return JSON.parse(JSON.stringify(res));
     }
     if (op === "remove" && path.includes(".sync-conflict-")) {
       await fs.remove(path);

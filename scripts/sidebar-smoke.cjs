@@ -186,7 +186,24 @@ const mockConditionalHelper = () => {
             if (key === "quiver.changed") changeListener = fn;
             return { dispose() {} };
           },
-          async request(name, { op, path, value, expect }) {
+          async request(name, input) {
+            const assertJsonValue = (v) => {
+              if (
+                v === null ||
+                typeof v === "string" ||
+                typeof v === "number" ||
+                typeof v === "boolean"
+              )
+                return;
+              if (Array.isArray(v)) return v.forEach(assertJsonValue);
+              if (v && typeof v === "object") {
+                for (const val of Object.values(v)) assertJsonValue(val);
+                return;
+              }
+              throw Error("input: Invalid input");
+            };
+            assertJsonValue(input);
+            const { op, path, value, expect } = input;
             if (op === "context")
               return {
                 spaces: [

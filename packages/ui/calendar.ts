@@ -106,6 +106,7 @@ export function calendar(
   grid.className = "dates";
   tip.className = "preview";
   tip.role = "tooltip";
+  tip.hidden = true;
   root.append(head, grid, tip);
   const shift = (d: Date, days: number) =>
     new Date(d.getFullYear(), d.getMonth(), d.getDate() + days);

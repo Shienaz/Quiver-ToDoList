@@ -21,7 +21,13 @@ const rpc = <T>(
   path = "",
   value = "",
   expect?: WriteExpectation,
-) => orca.plugin.request<T>("quiver.rpc", { op, path, value, expect });
+) => {
+  const payload: Record<string, unknown> = { op, path, value };
+  if (expect !== undefined) {
+    payload.expect = JSON.parse(JSON.stringify(expect));
+  }
+  return orca.plugin.request<T>("quiver.rpc", payload);
+};
 
 const OrcaHostBridge: HostBridge = {
   storage: {
