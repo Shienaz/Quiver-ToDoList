@@ -2,6 +2,16 @@
 
 > Local-First cross-platform todo & personal workbench — capture ideas anytime, ride quota cooldown windows, and keep deadlines synced across all hosts.
 
+## 0.2.0-beta · Local preview
+
+[Download the 0.2.0-beta prerelease](https://github.com/Shienaz/Quiver-ToDoList/releases/tag/v0.2.0-beta) or install this exact plugin build with `orca plugin install Shienaz/Quiver-ToDoList@v0.2.0-beta`. The stable desktop release remains [0.1.5](https://github.com/Shienaz/Quiver-ToDoList/releases/tag/v0.1.5).
+
+Projects reuse existing workspace IDs. Select a project name to view all linked Orca workspaces, choose a specific entry, or unlink it without deleting any tasks. Unrecognized workspaces require an explicit choice. The desktop shows linked entries without switching Orca. Use **Inbox** to capture a title, then move selected tasks to a project. Calendar dates filter the list. Shift-click a date for quick editing or capture. Press N to add and / to search.
+
+Upgrade both clients before editing shared files. Older clients may recreate unlinked projects and ignore project archives. Back up the data directory before rolling back. Project merge is preview-only in this beta. Cross-device file synchronization can still produce conflicts. Review these before changing associations.
+
+After building the panels, run `pnpm exec tsx scripts/sidebar-projects.mjs` for isolated project and inbox checks with a temporary data directory.
+
 ## Overview
 
 **Quiver-ToDoList** is a Local-First task and personal workbench system backed by sharded JSON files and Syncthing, designed to stay effortlessly in sync across:

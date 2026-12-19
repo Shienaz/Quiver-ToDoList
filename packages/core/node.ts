@@ -4,6 +4,7 @@ import { resolve, dirname, sep, isAbsolute } from "node:path";
 import { randomUUID, createHash } from "node:crypto";
 import { watch } from "chokidar";
 import {
+  Workspace,
   evaluateCondition,
   isWorkspacePath,
   conflictingBinding,
@@ -145,7 +146,32 @@ export class NodeFsAdapter implements StorageAdapter {
             const dup = await conflictingBinding(this, p, s);
             if (dup) return dup;
           }
-          await this.writeAtomicLocked(file, s, check);
+          // Acquire in item -> bindings order. Project writers never lock items.
+          if (expect.checkProject && p.startsWith("items/")) {
+            const target = JSON.parse(s).workspaceId;
+            if (typeof target !== "string" || !/^ws_[0-9A-Z]{26}$/.test(target))
+              throw Error("无效项目");
+            await this.withFileLock(
+              this.path("workspaces/.bindings"),
+              async (checkProject) => {
+                const raw = await this.readRaw(
+                  this.path("workspaces/" + target + ".json"),
+                );
+                const project = raw && Workspace.parse(JSON.parse(raw));
+                if (
+                  !project ||
+                  project.id !== target ||
+                  project.deletedAt ||
+                  project.archivedAt
+                )
+                  throw Error("目标项目不可用，请重新选择");
+                await this.writeAtomicLocked(file, s, async () => {
+                  await checkProject();
+                  await check();
+                });
+              },
+            );
+          } else await this.writeAtomicLocked(file, s, check);
           return evaluated;
         },
       );

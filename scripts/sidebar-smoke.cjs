@@ -20,7 +20,7 @@ const mockConditionalHelper = () => {
   const sha = (text) => {
     const bytes = enc.encode(text);
     const len = bytes.length;
-    const total = (((len + 9 + 63) >> 6) << 6) || 64;
+    const total = ((len + 9 + 63) >> 6) << 6 || 64;
     const buf = new Uint8Array(total);
     buf.set(bytes);
     buf[len] = 0x80;
@@ -140,7 +140,9 @@ const mockConditionalHelper = () => {
     const revMatch = curObj.revision === expect.revision;
     const hashMatch = expect.hash === undefined || curHash === expect.hash;
     const delConflict =
-      Boolean(curObj.deletedAt) && !expect.baseDeletedAt && !expect.allowDeleted;
+      Boolean(curObj.deletedAt) &&
+      !expect.baseDeletedAt &&
+      !expect.allowDeleted;
     if (!revMatch || !hashMatch || delConflict) {
       return {
         ok: false,
@@ -251,7 +253,20 @@ const mockConditionalHelper = () => {
     ).href;
     await p.goto(orcaUrl);
 
-    // 0.1.5: Empty active workspace renders without expand chevron
+    await p.waitForSelector("#add-task:enabled");
+    expect.equal(
+      await p.evaluate(
+        () =>
+          Object.keys(window.__db).filter((k) => k.startsWith("workspaces/"))
+            .length,
+      ),
+      0,
+    );
+    await p.getByText("关联当前工作区", { exact: true }).click();
+    await p.getByText("新建并关联", { exact: true }).click();
+    await p.click("dialog .primary");
+    await p.click(".project-detail button");
+    // Empty active project renders without an expand chevron
     await p.waitForSelector(".workspace-empty.active");
     expect.equal(await p.locator("details.active").count(), 0);
     expect.equal(await p.locator(".workspace-empty.active summary").count(), 0);
@@ -301,11 +316,11 @@ const mockConditionalHelper = () => {
       css.removeProperty("--orca-ui-font-size");
     });
 
+    await p.click("nav button:nth-child(2)");
     const add = async (title, day, cold = false) => {
       await p.click("#add-task");
       await p.fill("dialog input[aria-label=标题]", title);
-      await p.press("dialog input[aria-label=标题]", "Enter");
-      expect.ok(await p.isVisible("dialog"));
+
       if (day) {
         await p.selectOption("[aria-label=年]", "2026");
         await p.selectOption("[aria-label=月]", "12");
@@ -380,7 +395,7 @@ const mockConditionalHelper = () => {
     const d = p.locator('[data-date="2026-12-22"]');
     await d.hover();
     expect.ok((await p.innerText(".preview")).includes("核对发布清单"));
-    await d.click();
+    await d.click({ modifiers: ["Shift"] });
     expect.equal(
       await p.inputValue("dialog input[aria-label=标题]"),
       "核对发布清单",
@@ -403,8 +418,7 @@ const mockConditionalHelper = () => {
     await p.evaluate(() => {
       const key = Object.keys(window.__db).find(
         (k) =>
-          k.startsWith("items/") &&
-          window.__db[k].includes("更新项目说明文档"),
+          k.startsWith("items/") && window.__db[k].includes("更新项目说明文档"),
       );
       const rec = JSON.parse(window.__db[key]);
       rec.notes = "另一端补充的备注";
@@ -417,10 +431,7 @@ const mockConditionalHelper = () => {
     await p.waitForTimeout(100);
     await p.click("dialog footer .primary");
     await p.waitForSelector("dialog .conflict:not([hidden])");
-    expect.match(
-      await p.innerText("dialog .conflict"),
-      /此任务已在另一端更新/,
-    );
+    expect.match(await p.innerText("dialog .conflict"), /此任务已在另一端更新/);
     expect.match(await p.innerText("dialog .conflict"), /另一端补充的备注/);
     expect.equal(await p.inputValue("[aria-label=日]"), "25");
 
@@ -428,8 +439,7 @@ const mockConditionalHelper = () => {
     await p.evaluate(() => {
       const key = Object.keys(window.__db).find(
         (k) =>
-          k.startsWith("items/") &&
-          window.__db[k].includes("更新项目说明文档"),
+          k.startsWith("items/") && window.__db[k].includes("更新项目说明文档"),
       );
       const rec = JSON.parse(window.__db[key]);
       rec.notes = "第三次并发修改备注";
@@ -452,8 +462,7 @@ const mockConditionalHelper = () => {
     const mergedRec = await p.evaluate(() => {
       const key = Object.keys(window.__db).find(
         (k) =>
-          k.startsWith("items/") &&
-          window.__db[k].includes("更新项目说明文档"),
+          k.startsWith("items/") && window.__db[k].includes("更新项目说明文档"),
       );
       return JSON.parse(window.__db[key]);
     });
@@ -468,8 +477,7 @@ const mockConditionalHelper = () => {
     await p.evaluate(() => {
       const key = Object.keys(window.__db).find(
         (k) =>
-          k.startsWith("items/") &&
-          window.__db[k].includes("更新项目说明文档"),
+          k.startsWith("items/") && window.__db[k].includes("更新项目说明文档"),
       );
       const rec = JSON.parse(window.__db[key]);
       rec.deletedAt = "2026-12-12T12:00:00.000Z";
@@ -480,10 +488,7 @@ const mockConditionalHelper = () => {
     });
     await p.click("dialog footer .primary");
     await p.waitForSelector("dialog .conflict:not([hidden])");
-    expect.match(
-      await p.innerText("dialog .conflict"),
-      /此任务已在另一端删除/,
-    );
+    expect.match(await p.innerText("dialog .conflict"), /此任务已在另一端删除/);
     await p.click("dialog .conflict-actions .primary");
     await p.waitForSelector("dialog", { state: "hidden" });
     await p.waitForSelector('.task:has-text("更新项目说明文档（副本）")');
@@ -517,17 +522,20 @@ const mockConditionalHelper = () => {
       "2026-12-12",
     );
     expect.equal(
-      await p.locator('button[data-sort="priority"]').getAttribute("aria-checked"),
+      await p
+        .locator('button[data-sort="priority"]')
+        .getAttribute("aria-checked"),
       "true",
     );
 
-    await p.click("nav button:nth-child(3)");
+    await p.click("nav button:last-child");
+    await p.click(".scope button:first-of-type");
     expect.equal(await p.locator("article").count(), 2);
-    await p.click("nav button:first-child");
-    await p.click('[data-date="2026-12-15"]');
+    await p.click("nav button:nth-child(2)");
+    await p.click('[data-date="2026-12-15"]', { modifiers: ["Shift"] });
     await p.selectOption("[aria-label=日]", "12");
     await p.click("dialog .primary");
-    await p.click("[aria-current=date]");
+    await p.click("[aria-current=date]", { modifiers: ["Shift"] });
     expect.equal(await p.locator(".pick").count(), 2);
     await p.locator(".pick").last().click();
     await p.selectOption("[aria-label=日]", "22");
@@ -596,7 +604,7 @@ const mockConditionalHelper = () => {
 
     await p.getByText("冷却期", { exact: true }).first().click();
     if ((await p.locator("article").count()) !== 1) throw Error("filter");
-    await p.locator("nav button").last().click();
+    await p.getByText("冷却期", { exact: true }).first().click();
     await p.getByText("DDL", { exact: true }).click();
     await p.locator(".task").first().click();
     await p.click("dialog summary");
@@ -612,14 +620,14 @@ const mockConditionalHelper = () => {
     await p.waitForFunction(
       () => document.querySelectorAll("article").length === 2,
     );
-    await p.click("nav button:first-child");
+    await p.click("nav button:nth-child(2)");
     expect.equal(await p.locator(".completed:not([open]) article").count(), 1);
     await p.click("article:visible [aria-label=删除任务]");
     await p.click("[aria-label=更多操作]");
     await p.getByText("回收站", { exact: true }).click();
     await p.click(".deleted button");
     await p.waitForSelector(".deleted", { state: "hidden" });
-    await p.click("nav button:first-child");
+    await p.click("nav button:nth-child(2)");
     expect.equal(await p.locator("article").count(), 3);
     await p.press("body", "Control+f");
     await p.fill("input[type=search]", "QA");
@@ -707,10 +715,14 @@ const mockConditionalHelper = () => {
     await desktop.waitForSelector("body > aside:not(:empty)");
     expect.match(await desktop.innerText("body > aside"), /已保存，刷新失败/);
     // 0.1.5: Reload action button is offered directly in the alert banner
-    expect.equal(await desktop.locator("body > aside .alert-action").count(), 1);
+    expect.equal(
+      await desktop.locator("body > aside .alert-action").count(),
+      1,
+    );
     expect.equal(await desktop.isVisible("dialog"), false);
     await desktop.evaluate(() => (window.failRead = false));
     await desktop.click("body > aside .alert-action");
+    await desktop.click("nav button:nth-child(2)");
     await desktop.waitForSelector("article");
     expect.equal(await desktop.locator("article").count(), 1);
     expect.deepEqual(errors, []);

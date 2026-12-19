@@ -2,7 +2,11 @@ import type { MetaData, Store } from "@quiver/core";
 type Patch = Partial<
   Pick<
     MetaData["preferences"],
-    "calendarView" | "taskSort" | "showEmptyWorkspaces" | "foldedWorkspaces"
+    | "projectView"
+    | "calendarView"
+    | "taskSort"
+    | "showEmptyWorkspaces"
+    | "foldedWorkspaces"
   >
 >;
 

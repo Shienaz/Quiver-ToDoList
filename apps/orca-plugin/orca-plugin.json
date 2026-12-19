@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "quiver-todo",
   "name": "Quiver Todo",
-  "version": "0.1.5",
+  "version": "0.2.0-beta",
   "license": "MIT",
   "description": "Local-first workspace tasks",
   "engines": {
@@ -12,6 +12,11 @@
   "pluginApi": 1,
   "main": "dist/worker.js",
   "contributes": {
+    "events": [
+      { "on": "workspace.changed" },
+      { "on": "workspace.created" },
+      { "on": "workspace.removed" }
+    ],
     "panels": [
       {
         "id": "quiver-todo",

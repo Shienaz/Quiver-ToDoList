@@ -45,6 +45,8 @@ const OrcaHostBridge: HostBridge = {
   },
   settings: () => rpc("settings"),
   configure: (p) => rpc("configure", p),
+  remember: (k, v) => rpc("remember", k, v),
+  recall: (k) => rpc("recall", k),
   context: () => rpc("context"),
   open: (id) => rpc("open", id),
 };

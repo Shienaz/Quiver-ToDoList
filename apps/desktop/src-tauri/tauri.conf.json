@@ -1,6 +1,6 @@
 {
   "productName": "Quiver",
-  "version": "0.1.5",
+  "version": "0.2.0-beta",
   "identifier": "local.quiver.tasks",
   "build": {
     "frontendDist": "../dist"

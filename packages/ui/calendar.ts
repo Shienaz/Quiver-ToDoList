@@ -14,7 +14,7 @@ export function remaining(day: string) {
 }
 const daysIn = (year: number, month: number) =>
   new Date(year, month, 0).getDate();
-function control(text: string, run: () => void) {
+function control(text: string, run: (e: MouseEvent) => void) {
   const b = document.createElement("button");
   b.type = "button";
   b.textContent = text;
@@ -92,6 +92,7 @@ export function calendar(
   add: (day: string) => void,
   choose: (day: string, items: Task[]) => void,
   options?: {
+    selectDate?: (day: string) => void;
     initialMode?: CalendarMode;
     onModeChange?: (mode: CalendarMode) => void;
   },
@@ -222,9 +223,10 @@ export function calendar(
         due = all.filter((t) => t.status !== "done"),
         done = all.length - due.length,
         late = due.length > 0 && date < localDay(now);
-      const b = control("", () => {
+      const b = control("", (event) => {
         tip.hidden = true;
-        if (!due.length) add(date);
+        if (options?.selectDate && !event.shiftKey) options.selectDate(date);
+        else if (!due.length) add(date);
         else if (due.length === 1) open(due[0]);
         else choose(date, due);
       });
@@ -259,7 +261,8 @@ export function calendar(
           summary +
           (due.length
             ? " · " + due.map((t) => t.title).join("、")
-            : " · 添加任务"),
+            : " · 查看当天") +
+          (options?.selectDate ? " · Shift 加点击快速编辑或添加" : ""),
       );
       if (all.length) {
         if (due.length) b.className = "deadline";

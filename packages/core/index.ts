@@ -13,9 +13,10 @@ import {
   type Space,
 } from "./model";
 export * from "./model";
+export * from "./projects";
 const now = () => new Date().toISOString();
 
-export type WriteExpectation =
+export type WriteExpectation = { checkProject?: boolean } & (
   | { mode: "create" }
   | {
       mode: "update";
@@ -24,7 +25,8 @@ export type WriteExpectation =
       baseDeletedAt?: string | null;
       allowDeleted?: boolean;
     }
-  | { mode: "unconditional" };
+  | { mode: "unconditional" }
+);
 
 export type WriteRejectReason =
   "conflict" | "deleted" | "exists" | "busy" | "corrupt";
@@ -58,9 +60,11 @@ export interface HostBridge {
   settings(): Promise<{ root: string; shortcut?: string }>;
   configure(root: string, shortcut?: string): Promise<void>;
   context?(): Promise<{
-    spaces: { id: string; name: string; path: string }[];
+    spaces: { id: string; name: string; path: string; branch?: string }[];
     active?: string;
   }>;
+  recall?(key: string): Promise<string>;
+  remember?(key: string, value: string): Promise<void>;
   open?(id: string): Promise<void>;
   pickFolder?(): Promise<string | null>;
   pin?(): Promise<boolean>;
@@ -93,7 +97,7 @@ export const sha256Hex = (text: string) =>
 
 export const isWorkspacePath = (p: string) =>
   p.startsWith("workspaces/") && !p.includes(".sync-conflict-");
-const bindingIds = (w: Space) =>
+export const bindingIds = (w: Space) =>
   w.deletedAt
     ? []
     : w.bindings.flatMap((b) =>
@@ -656,6 +660,16 @@ export class Store {
       );
     }
 
+    if (
+      item &&
+      (record as Task).workspaceId &&
+      (options?.mode === "create" ||
+        (options?.base &&
+          (options.base.record as Task).workspaceId !==
+            (record as Task).workspaceId))
+    ) {
+      expect.checkProject = true;
+    }
     const text = JSON.stringify(record);
     const res = await this.writeConditional(path, text, expect);
     if (!res.ok) {

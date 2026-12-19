@@ -55,7 +55,9 @@ try {
   const p = await newPanel(),
     q = await newPanel();
   const choose = async () => {
-    await p.locator('button[aria-current="date"]').click();
+    await p
+      .locator('button[aria-current="date"]')
+      .click({ modifiers: ["Shift"] });
     await p.locator("dialog .pick").first().waitFor();
   };
   const change = async (patch) => {
@@ -63,6 +65,7 @@ try {
     await s.update(s.baselineOf(old), { ...old, ...patch });
     await p.evaluate(() => window.trigger());
   };
+  await p.locator("nav button:nth-child(2)").click();
   await choose();
   await change({ notes: "saved elsewhere" });
   await p.getByRole("button", { name: "one", exact: true }).click();
@@ -86,6 +89,7 @@ try {
   assert.equal(await p.locator("dialog").isVisible(), false);
   assert.ok((await item()).deletedAt);
   await p.locator('[aria-label="月视图"]').click();
+  await p.locator("nav button:nth-child(2)").click();
   await p.locator("main details > summary").first().click();
   await wait(350);
   await q.evaluate(() => window.trigger());

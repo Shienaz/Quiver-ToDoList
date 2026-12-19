@@ -6,6 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NodeFsAdapter } from "./node";
 import {
+  assignedTo,
+  bindingIds,
+  jumpTarget,
+  owners,
+  projectOrder,
   applyDraftToLatest,
   capture,
   cool,
@@ -720,4 +725,70 @@ test("moving an inbox item cannot undo another client's completion", () => {
   });
   assert.equal(merged.status, "done");
   assert.equal(merged.completedAt, latest.completedAt);
+});
+
+test("project entry selection never guesses between candidates or duplicate owners", () => {
+  const w = space("A"),
+    v = space("B");
+  w.bindings = ["primary", "experiment", "paper"].map((workspaceId) => ({
+    type: "orca-workspace",
+    workspaceId,
+  }));
+  const ids = bindingIds(w);
+  assert.equal(jumpTarget(w, [w], ids), undefined);
+  assert.equal(jumpTarget(w, [w], ids, "experiment", "primary"), "experiment");
+  assert.equal(jumpTarget(w, [w], ids, "unbound", "paper"), "paper");
+  assert.equal(jumpTarget(w, [w], ["primary"], "unbound", "paper"), "primary");
+  v.bindings = [w.bindings[0]];
+  assert.equal(owners([w, v], "primary").length, 2);
+  assert.equal(jumpTarget(w, [w, v], ["primary"]), undefined);
+  assert.equal(
+    jumpTarget(
+      { ...w, archivedAt: new Date().toISOString() },
+      [w],
+      ids,
+      "primary",
+    ),
+    undefined,
+  );
+  v.pinned = true;
+  assert.equal([w, v].sort(projectOrder)[0], v);
+});
+test("assigned tasks preserve identity, metadata and completion", () => {
+  const w = space("A"),
+    t = capture("one");
+  assert.deepEqual(assignedTo(assignedTo(t, w.id), null), t);
+  for (const status of ["done", "in_progress"] as const) {
+    const x = { ...t, status, notes: "kept", priority: "urgent" as const };
+    assert.deepEqual(assignedTo(x, w.id), { ...x, workspaceId: w.id });
+  }
+});
+test("disk moves reject a concurrently archived destination without changing the task", async () => {
+  const root = await mkdtemp(join(tmpdir(), "quiver-target-"));
+  try {
+    const a = new Store(new NodeFsAdapter(root), "orca"),
+      b = new Store(new NodeFsAdapter(root), "desktop");
+    const w = space("sample"),
+      t = capture("test");
+    await a.create(w);
+    await a.create(t);
+    const [item] = (await a.load()).items;
+    const [other] = (await b.load()).workspaces;
+    await b.update(b.baselineOf(other), {
+      ...other,
+      archivedAt: new Date().toISOString(),
+    });
+    await assert.rejects(
+      a.update(a.baselineOf(item), assignedTo(item, w.id)),
+      /项目/,
+    );
+    assert.deepEqual((await a.load()).items, [item]);
+    await assert.rejects(a.create(capture("wrong", w.id)), /项目/);
+    const [arch] = (await b.load()).workspaces;
+    await b.update(b.baselineOf(arch), { ...arch, archivedAt: null });
+    await a.update(a.baselineOf(item), assignedTo(item, w.id));
+    assert.equal((await b.load()).items[0].workspaceId, w.id);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

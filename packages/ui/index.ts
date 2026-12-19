@@ -13,7 +13,14 @@ import {
   cool,
   ddl,
   diffTasks,
-  groups,
+  assignedTo,
+  bindingIds,
+  builtInDomains,
+  projectOrder,
+  owners,
+  jumpTarget,
+  sortTasks,
+  type Space,
   markdown,
   space,
   Store,
@@ -26,6 +33,7 @@ import {
   type TaskSortMode,
 } from "@quiver/core";
 import "./style.css";
+import "./projects.css";
 
 export function mount(host: HostBridge, name: string) {
   const store = new Store(host.storage, name);
@@ -98,7 +106,7 @@ export function mount(host: HostBridge, name: string) {
     notes: "备注",
     dueAt: "截止日期",
     priority: "优先级",
-    workspaceId: "工作区",
+    workspaceId: "项目",
     tags: "标签",
     cooldownFriendly: "冷却期",
     status: "状态",
@@ -120,6 +128,7 @@ export function mount(host: HostBridge, name: string) {
     try {
       await refresh();
     } catch (e) {
+      list.setAttribute("data-failed", "");
       list.inert = month.inert = true;
       showAlert(
         "已保存，刷新失败 · " + String(e),
@@ -128,12 +137,694 @@ export function mount(host: HostBridge, name: string) {
       );
     }
   }
+  type View = "today" | "inbox" | "projects" | "ddl";
+  type Context = Awaited<ReturnType<NonNullable<HostBridge["context"]>>>;
+  let view: View = "projects",
+    domain = "",
+    dayFilter = "",
+    ctx: Context | undefined,
+    viewed = "",
+    skipped = "",
+    selecting = false,
+    contextError = false,
+    opening = false;
+  const selected = new Map<string, RecordBaseline<Task>>();
+  const controls = el("div"),
+    detail = el("section"),
+    bar = el("div");
+  controls.className = "scope";
+  detail.className = "project-detail";
+  detail.hidden = true;
+  bar.className = "project-actions";
+  const projects = () =>
+    data.workspaces
+      .filter((w) => !w.deletedAt && !w.archivedAt)
+      .sort(projectOrder);
+  const domains = () => [
+    ...builtInDomains,
+    ...(data.meta.preferences.domains ?? []),
+  ];
+  const domainName = (w: Space) =>
+    domains().find((d) => d.id === w.domainId)?.label ?? "未分类";
+  function chooseProject(exclude?: string) {
+    const s = el("select");
+    s.title = "选择项目";
+    s.required = true;
+    s.add(new Option("选择项目", ""));
+    for (const w of projects())
+      if (w.id !== exclude)
+        s.add(new Option(w.name + " · " + domainName(w), w.id));
+    return s;
+  }
+  function projectEdit(w?: Space, link?: Context["spaces"][number]) {
+    const title = input("项目名称", w?.name ?? link?.name ?? ""),
+      goal = el("textarea"),
+      scope = el("select");
+    title.required = true;
+    title.maxLength = 60;
+    goal.title = "项目目标（可选）";
+    goal.value = w?.goal ?? "";
+    goal.maxLength = 600;
+    scope.title = "领域";
+    scope.add(new Option("未分类", ""));
+    for (const d of domains()) scope.add(new Option(d.label, d.id));
+    scope.value = w?.domainId ?? (domain === "other" ? "" : domain);
+    const base = w && store.baselineOf(w);
+    modal(
+      w ? "编辑项目" : "新建项目",
+      [title, scope, goal],
+      async () => {
+        const label = title.value.trim();
+        if (!label || label.length > 60)
+          throw Error("请填写 1 至 60 字的项目名称");
+        if (
+          projects().some(
+            (v) =>
+              v.id !== w?.id &&
+              v.name === label &&
+              (v.domainId ?? "") === scope.value,
+          )
+        )
+          throw Error("同一领域已有同名项目");
+        const next = {
+          ...(w ?? space(label)),
+          name: label,
+          domainId: scope.value || undefined,
+          goal: goal.value.trim(),
+          lastModifiedBy: name,
+        };
+        if (link) next.bindings.push(binding(link));
+        if (base) await store.update(base, next);
+        else await store.create(next);
+        domain = "";
+        viewed = next.id;
+        folded.set(viewed, false);
+        if (!w) {
+          view = "projects";
+          trash = byDate = soon = filter = false;
+          dayFilter = "";
+          selecting = false;
+          selected.clear();
+          search.value = "";
+        }
+      },
+      { draftText: () => [title.value, goal.value].join("\n") },
+    );
+    title.focus();
+  }
+  function addDomain() {
+    const field = input("领域名称");
+    field.required = true;
+    field.maxLength = 12;
+    modal("新建领域", [field], async () => {
+      const label = field.value.trim();
+      if (
+        !label ||
+        ["全部", "未分类", ...builtInDomains.map((d) => d.label)].includes(
+          label,
+        )
+      )
+        throw Error("请输入新的领域名");
+      const id = space(label).id.replace("ws_", "domain_");
+      await store.updateMeta((m) => {
+        const domains = m.preferences.domains ?? [];
+        if (domains.some((d) => d.label === label)) throw Error("已有该领域");
+        return {
+          ...m,
+          preferences: {
+            ...m.preferences,
+            domains: [...domains, { id, label }],
+          },
+        };
+      });
+      notify("已添加领域，在项目编辑中选择");
+    });
+  }
+  const binding = (s: Context["spaces"][number]) => ({
+    type: "orca-workspace" as const,
+    workspaceId: s.id,
+    displayName: s.name,
+    branch: s.branch ?? "",
+  });
+  async function patchProject(
+    w: Space,
+    patch: Partial<Space>,
+    message: string,
+  ) {
+    const saved = await store.update(store.baselineOf(w), { ...w, ...patch });
+    await refreshAfterSave();
+    notify(message, async () => {
+      await store.update(store.baselineOf(saved.record), w);
+      await refreshAfterSave();
+    });
+  }
+  function ask(
+    title: string,
+    message: string,
+    label: string,
+    run: () => Promise<void>,
+  ) {
+    const ok = btn(label, async () => {
+        ok.disabled = true;
+        cancel.disabled = true;
+        try {
+          await run();
+          dialog.close();
+        } catch (e) {
+          failure.textContent = String(e);
+        } finally {
+          ok.disabled = cancel.disabled = false;
+        }
+      }),
+      cancel = btn("取消", () => dialog.close()),
+      failure = el("aside"),
+      foot = el("footer");
+    ok.className = "primary";
+    foot.append(cancel, ok);
+    dialog.oncancel = (e) => {
+      if (ok.disabled) e.preventDefault();
+    };
+    dialog.replaceChildren(el("h3", title), el("p", message), failure, foot);
+    dialog.showModal();
+    cancel.focus();
+  }
+  function choices(title: string, children: HTMLElement[]) {
+    const grid = el("div");
+    grid.className = "choices";
+    grid.append(...children);
+    dialog.oncancel = null;
+    dialog.replaceChildren(
+      el("h3", title),
+      grid,
+      btn("关闭", () => dialog.close()),
+    );
+    dialog.showModal();
+    dialog.scrollTop = 0;
+  }
+  function linkProject(w: Space, s: Context["spaces"][number]) {
+    ask("关联工作区", s.name + " → " + w.name, "关联", async () => {
+      if (
+        !ctx?.spaces.some((c) => c.id === s.id) ||
+        owners(data.workspaces, s.id).length
+      )
+        throw Error("此入口已不可用或已被关联，请刷新");
+      viewed = w.id;
+      await patchProject(
+        w,
+        { bindings: [...w.bindings, binding(s)] },
+        "已关联工作区",
+      );
+    });
+  }
+  function pickLink(w: Space) {
+    const rows = (ctx?.spaces ?? []).map((s) => {
+      const used = owners(data.workspaces, s.id);
+      const b = btn(
+        s.name +
+          (s.branch ? " · " + s.branch : "") +
+          (used.length
+            ? " · 已关联 " + used.map((v) => v.name).join("、")
+            : ""),
+        () => linkProject(w, s),
+      );
+      b.disabled = !!used.length;
+      return b;
+    });
+    choices(
+      "关联到 " + w.name,
+      rows.length ? rows : [el("p", "没有可用的 Orca 工作区，请刷新")],
+    );
+  }
+  function unbound(s: Context["spaces"][number]) {
+    const links = projects().map((w) =>
+      btn(w.name + " · " + domainName(w), () => linkProject(w, s)),
+    );
+    choices(s.name, [
+      btn("新建并关联", () => projectEdit(undefined, s)),
+      btn("暂不关联", async () => {
+        await host.remember?.("skip:" + s.id, "yes");
+        skipped = s.id;
+        dialog.close();
+        render();
+      }),
+      el("small", "关联已有项目"),
+      ...links,
+    ]);
+  }
+  function contextMenu() {
+    if (!ctx?.active) return notify("当前没有 Orca 工作区");
+    const s = ctx.spaces.find((s) => s.id === ctx?.active);
+    if (!s) return notify("无法读取当前工作区，请刷新");
+    const matches = owners(data.workspaces, s.id);
+    if (!matches.length) return unbound(s);
+    if (matches.length === 1) return showProject(matches[0]);
+    choices(
+      "归属冲突 · 请从多余项目解绑",
+      matches.map((w) =>
+        btn(
+          w.name +
+            " · " +
+            data.items.filter((t) => t.workspaceId === w.id && !t.deletedAt)
+              .length +
+            " 项",
+          () => showProject(w),
+        ),
+      ),
+    );
+  }
+  async function jump(w: Space, id?: string) {
+    if (opening || !host.open) return;
+    opening = true;
+    try {
+      const target =
+        id ??
+        jumpTarget(
+          w,
+          data.workspaces,
+          ctx?.spaces.map((s) => s.id) ?? [],
+          ctx?.active,
+          await host.recall?.("last:" + w.id),
+        );
+      if (!target) {
+        showProject(w);
+        return notify("请在详情选择或关联工作区");
+      }
+      const liveOwners = owners(data.workspaces, target);
+      if (
+        liveOwners.length !== 1 ||
+        liveOwners[0].id !== w.id ||
+        liveOwners[0].archivedAt ||
+        !ctx?.spaces.some((s) => s.id === target)
+      )
+        throw Error("入口不可用或归属冲突，请检查项目");
+      detail.setAttribute("aria-busy", "true");
+      await host.open(target);
+      await host.remember?.("last:" + w.id, target);
+      await refresh();
+    } catch (e) {
+      notify("切换失败 · " + String(e));
+    } finally {
+      opening = false;
+      detail.removeAttribute("aria-busy");
+    }
+  }
+  let returnFocus: HTMLElement | null = null;
+  function showProject(w: Space) {
+    if (dialog.open) dialog.close();
+    if (!viewed) returnFocus = document.activeElement as HTMLElement;
+    viewed = w.id;
+    render();
+    detail.scrollTop = 0;
+    detail.querySelector("button")?.focus({ preventScroll: true });
+  }
+  function hideProject() {
+    const id = viewed;
+    viewed = "";
+    render();
+    const candidate = [
+      ...list.querySelectorAll<HTMLElement>(".project-name"),
+    ].find((el) => el.dataset.project === id);
+    (candidate ?? (returnFocus?.isConnected ? returnFocus : all)).focus({
+      preventScroll: true,
+    });
+  }
+  function mergePreview(w: Space) {
+    const target = chooseProject(w.id),
+      summary = el("p");
+    target.onchange = () => {
+      const dest = projects().find((p) => p.id === target.value);
+      if (!dest) {
+        summary.textContent = "";
+        return;
+      }
+      const all = data.items.filter((t) => t.workspaceId === w.id),
+        live = all.filter((t) => !t.deletedAt);
+      const ids = bindingIds(w);
+      summary.textContent =
+        w.name +
+        " → " +
+        dest.name +
+        " · 迁移 " +
+        live.length +
+        " 项（已完成 " +
+        live.filter((t) => t.status === "done").length +
+        "）及回收站 " +
+        (all.length - live.length) +
+        " 项，" +
+        ids.length +
+        " 个 Orca 入口，" +
+        (w.bindings.length - ids.length) +
+        " 条资料。冲突 " +
+        ids.filter((id) => owners(data.workspaces, id).length > 1).length +
+        " 个。保留目标项目的领域及目标，归档来源。";
+    };
+    choices("合并预览", [
+      target,
+      summary,
+      el("small", "本版仅预览，不移动任务或归档项目。"),
+    ]);
+  }
+  function reorder(w: Space, dir: number) {
+    const same = projects().filter((x) => !!x.pinned === !!w.pinned);
+    const idx = same.findIndex((x) => x.id === w.id),
+      other = same[idx + dir];
+    if (!other) return notify("已在边界");
+    const beyond = same[idx + 2 * dir];
+    const sortOrder =
+      beyond && beyond.sortOrder !== other.sortOrder
+        ? (other.sortOrder + beyond.sortOrder) / 2
+        : other.sortOrder + dir;
+    return patchProject(w, { sortOrder }, "已调整顺序");
+  }
+  const wide = window.matchMedia("(min-width:821px)");
+  function syncDetailFocus() {
+    for (const part of [toolbar, entry, nav, controls, search, menu]) {
+      part.inert = !detail.hidden && !wide.matches;
+    }
+    if (!list.hasAttribute("data-failed"))
+      list.inert = month.inert = !detail.hidden && !wide.matches;
+  }
+  wide.addEventListener("change", syncDetailFocus);
+  function renderDetail() {
+    const w = data.workspaces.find((w) => !w.deletedAt && w.id === viewed);
+    detail.hidden = !w;
+    if (!w) {
+      viewed = "";
+      detail.replaceChildren();
+      return;
+    }
+    const scroll = detail.scrollTop;
+    const tasks = data.items.filter(
+      (t) => !t.deletedAt && t.workspaceId === w.id && t.status !== "archived",
+    );
+    const done = tasks.filter((t) => t.status === "done").length;
+    const head = el("div"),
+      links = el("div"),
+      line = el("div"),
+      meter = el("progress");
+    head.className = links.className = line.className = "detail-head";
+    head.append(btn("← 返回", hideProject), el("small", domainName(w)));
+    const title = el("h2", w.name);
+    if (!w.archivedAt)
+      head.append(
+        btn(w.pinned ? "取消置顶" : "置顶", () =>
+          patchProject(w, { pinned: !w.pinned }, "已更新置顶"),
+        ),
+        btn("编辑", () => projectEdit(w)),
+      );
+    line.append(title);
+    if (!w.archivedAt)
+      line.append(action("plus", "添加到 " + w.name, () => create(w.id)));
+    meter.max = Math.max(1, tasks.length);
+    meter.value = done;
+    meter.setAttribute("aria-label", "任务进度");
+    detail.replaceChildren(head, line);
+    if (w.goal) {
+      const goal = el("p", w.goal);
+      goal.className = "goal";
+      detail.append(goal);
+    }
+    detail.append(
+      el("small", "任务进度　" + done + " / " + tasks.length + " 已完成"),
+      meter,
+    );
+    const ids = [...new Set(bindingIds(w))];
+    links.append(el("strong", "Orca 工作区 · " + ids.length));
+    if (host.open && !w.archivedAt)
+      links.append(btn("＋ 关联", () => pickLink(w)));
+    detail.append(links);
+    if (!ids.length) detail.append(el("small", "未关联工作区"));
+    for (const id of ids) {
+      const b = w.bindings.find(
+        (b) => b.type === "orca-workspace" && b.workspaceId === id,
+      )!;
+      const s = ctx?.spaces.find((s) => s.id === id),
+        label = s?.name ?? b.displayName ?? b.path ?? id;
+      const conflict = owners(data.workspaces, id).length > 1;
+      const row = el("div"),
+        link = btn("", () => jump(w, id));
+      row.className = "binding";
+      const text = el("span", label);
+      text.title = label;
+      link.append(text);
+      const sub = s?.branch || b.branch || s?.path;
+      if (sub) link.append(el("small", sub));
+      link.disabled = !host.open || !s || !!w.archivedAt || conflict;
+      row.append(
+        link,
+        el(
+          "small",
+          conflict
+            ? "归属冲突"
+            : !host.open
+              ? "只读"
+              : !s
+                ? "不可用"
+                : ctx?.active === id
+                  ? "● 当前"
+                  : "↗",
+        ),
+      );
+      if (host.open && !w.archivedAt) {
+        const remove = btn("解绑", () =>
+          ask(
+            "解除关联？",
+            label + " · 保留项目任务和原工作区。",
+            "解除关联",
+            async () => {
+              await patchProject(
+                w,
+                {
+                  bindings: w.bindings.filter(
+                    (x) => x.type !== "orca-workspace" || x.workspaceId !== id,
+                  ),
+                },
+                "已解除关联",
+              );
+              if ((await host.recall?.("last:" + w.id)) === id)
+                await host.remember?.("last:" + w.id, "");
+            },
+          ),
+        );
+        row.append(remove);
+      }
+      detail.append(row);
+    }
+    const refs = w.bindings.filter(
+      (b) => b.type !== "orca-workspace" && b.path,
+    );
+    if (refs.length) {
+      detail.append(el("h4", "项目资料"));
+      for (const ref of refs)
+        detail.append(btn("复制路径 · " + ref.path, () => copyText(ref.path!)));
+    }
+    const actions = el("div");
+    actions.className = "detail-actions";
+    if (w.archivedAt) {
+      detail.append(el("h4", "已归档"));
+      for (const t of tasks)
+        detail.append(el("p", (t.status === "done" ? "✓ " : "○ ") + t.title));
+      actions.append(
+        btn("恢复项目", () =>
+          patchProject(w, { archivedAt: null }, "项目已恢复"),
+        ),
+      );
+    } else {
+      if (!domain)
+        actions.append(
+          btn("上移", () => reorder(w, -1)),
+          btn("下移", () => reorder(w, 1)),
+        );
+      if (projects().length > 1)
+        actions.append(btn("合并预览", () => mergePreview(w)));
+      actions.append(
+        btn("归档", () =>
+          ask(
+            "归档「" + w.name + "」？",
+            tasks.length +
+              " 项任务，未完成 " +
+              (tasks.length - done) +
+              " 项。保留关联，任务移出列表和日历，可在更多操作恢复。",
+            "归档",
+            () =>
+              patchProject(
+                w,
+                { archivedAt: new Date().toISOString() },
+                "已归档",
+              ),
+          ),
+        ),
+      );
+    }
+    detail.append(actions);
+    detail.scrollTop = scroll;
+  }
+
+  function switchView(next: View) {
+    view = next;
+    byDate = next === "ddl" || next === "today";
+    trash = soon = false;
+    dayFilter = "";
+    selecting = false;
+    selected.clear();
+    viewed = "";
+    list.scrollTop = 0;
+    if (prefsLoaded) scheduleSavePrefs({ projectView: view });
+    render();
+  }
+  async function applyMoves(
+    bases: RecordBaseline<Task>[],
+    target: string | null,
+  ) {
+    const moved: RecordBaseline<Task>[] = [],
+      failed: RecordBaseline<Task>[] = [];
+    let reason = "";
+    if (!bases.length || document.body.inert) return;
+    document.body.inert = true;
+    try {
+      for (const base of bases) {
+        try {
+          const saved = await store.update(
+            base,
+            assignedTo(base.record, target),
+          );
+          moved.push(store.baselineOf(saved.record));
+        } catch (e) {
+          failed.push(base);
+          reason = String(e);
+        }
+      }
+    } finally {
+      document.body.inert = false;
+    }
+    selected.clear();
+    selecting = false;
+    lastSnapshot = "";
+    await refreshAfterSave();
+    if (failed.length) {
+      showAlert(
+        "已移入 " +
+          moved.length +
+          " 项，失败 " +
+          failed.length +
+          " 项 · " +
+          reason,
+        "查看失败项",
+        () => {
+          choices("未完成的移动", [
+            ...failed.map((b) => el("p", b.record.title)),
+            btn("仅重试失败项", async () => {
+              dialog.close();
+              await applyMoves(failed, target);
+            }),
+          ]);
+        },
+      );
+    }
+    if (moved.length)
+      notify(
+        "已移动 " + moved.length + " 项",
+        target ? async () => applyMoves(moved, null) : undefined,
+      );
+  }
+  function moveSelection() {
+    const dest = chooseProject();
+    const confirm = btn("移入项目", async () => {
+      if (!dest.reportValidity()) return;
+      const bases = [...selected.values()];
+      dialog.close();
+      await applyMoves(bases, dest.value);
+    });
+    choices("整理 " + selected.size + " 项任务", [dest, confirm]);
+  }
+  function renderControls(items: Task[]) {
+    controls.replaceChildren();
+    bar.replaceChildren();
+    if (dayFilter)
+      controls.append(
+        btn(dayFilter + " ×", () => {
+          dayFilter = "";
+          render();
+        }),
+      );
+    else if (!trash && view !== "inbox") {
+      const picker = el("select");
+      picker.setAttribute("aria-label", "领域");
+      picker.add(new Option("全部领域", ""));
+      for (const d of domains()) picker.add(new Option(d.label, d.id));
+      picker.add(new Option("未分类", "other"));
+      picker.value = domain;
+      picker.onchange = () => {
+        domain = picker.value;
+        viewed = "";
+        list.scrollTop = 0;
+        render();
+      };
+      controls.append(picker);
+      if (view === "ddl") controls.append(near);
+      controls.append(cold);
+    } else if (!trash) {
+      controls.append(
+        btn(selecting ? "取消选择" : "批量整理", () => {
+          selecting = !selecting;
+          selected.clear();
+          render();
+        }),
+      );
+      if (selecting) {
+        const allVisible = items.every((t) => selected.has(t.id));
+        controls.append(
+          btn(allVisible ? "清空" : "全选", () => {
+            if (allVisible) selected.clear();
+            else
+              for (const t of items)
+                if (!selected.has(t.id))
+                  selected.set(t.id, store.baselineOf(t));
+            render();
+          }),
+        );
+      } else controls.append(cold);
+    } else controls.append(el("small", "回收站"));
+    if (filter && !controls.contains(cold)) controls.append(cold);
+    if (selecting) {
+      const move = btn("移入项目", moveSelection);
+      move.disabled = !selected.size || !projects().length;
+      bar.append(el("small", "已选 " + selected.size + " 项"), move);
+      if (!projects().length) bar.append(btn("新建项目", () => projectEdit()));
+    } else {
+      const createButton = action("plus", "新建项目", () => projectEdit());
+      bar.append(createButton);
+      if (ctx?.active) {
+        const own = owners(data.workspaces, ctx.active);
+        if (
+          own.length > 1 ||
+          (!own.length && skipped !== ctx.active) ||
+          own[0]?.archivedAt
+        )
+          bar.append(
+            btn(
+              own.length > 1
+                ? "归属冲突"
+                : own.length
+                  ? "项目已归档"
+                  : "关联当前工作区",
+              contextMenu,
+            ),
+          );
+      }
+      if (contextError) bar.append(btn("工作区不可用 · 重试", refresh));
+    }
+    controls.append(bar);
+  }
+
   const brand = el("strong", "Quiver"),
     count = el("small"),
     nav = el("nav"),
     tools = el("div"),
-    entry = btn("添加任务", () => create()),
-    search = input("搜索任务、备注、标签或工作区"),
+    entry = btn("添加任务", () =>
+      create(null, dayFilter || (view === "today" && !trash ? today() : null)),
+    ),
+    search = input("搜索任务、备注、标签或项目"),
     menu = el("div"),
     notice = el("output");
   brand.prepend(icon("logo"));
@@ -152,7 +843,30 @@ export function mount(host: HostBridge, name: string) {
     } else search.focus();
   }
   document.addEventListener("keydown", (e) => {
-    if (dialog.open) return;
+    if (dialog.open || e.isComposing) return;
+    if (
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      !(e.target instanceof HTMLInputElement) &&
+      !(e.target instanceof HTMLSelectElement)
+    ) {
+      if (e.key === "/") {
+        e.preventDefault();
+        if (viewed) hideProject();
+        toggleSearch();
+        return;
+      }
+      if (e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        if (!entry.disabled)
+          create(
+            null,
+            dayFilter || (view === "today" && !trash ? today() : null),
+          );
+        return;
+      }
+    }
     if ((e.ctrlKey || e.metaKey) && e.key === "f") {
       e.preventDefault();
       toggleSearch();
@@ -160,6 +874,15 @@ export function mount(host: HostBridge, name: string) {
     if (e.key === "Escape") {
       menu.hidden = true;
       if (!search.hidden) toggleSearch();
+      else if (viewed) hideProject();
+      else if (selecting) {
+        selecting = false;
+        selected.clear();
+        render();
+      } else if (dayFilter) {
+        dayFilter = "";
+        render();
+      }
     }
   });
   let timeout: number;
@@ -204,6 +927,13 @@ export function mount(host: HostBridge, name: string) {
       dialog.showModal();
     },
     {
+      selectDate(day) {
+        dayFilter = dayFilter === day ? "" : day;
+        trash = false;
+        selecting = false;
+        selected.clear();
+        render();
+      },
       initialMode: calendarView,
       onModeChange(mode) {
         calendarView = mode;
@@ -230,9 +960,11 @@ export function mount(host: HostBridge, name: string) {
     month,
     entry,
     nav,
+    controls,
     search,
     info,
     list,
+    detail,
     notice,
     menu,
     dialog,
@@ -259,6 +991,7 @@ export function mount(host: HostBridge, name: string) {
   };
   function btn(text: string, run: () => unknown) {
     const n = el("button", text);
+    n.type = "button";
     n.onclick = () => Promise.resolve().then(run).catch(error);
     return n;
   }
@@ -292,7 +1025,7 @@ export function mount(host: HostBridge, name: string) {
       return priorities[value as Task["priority"]] ?? String(value);
     if (field === "workspaceId") {
       const w = data?.workspaces.find((x) => x.id === value && !x.deletedAt);
-      return w?.name ?? "待办区";
+      return w?.name ?? "收集箱";
     }
     if (field === "tags") {
       const arr = Array.isArray(value) ? value : [];
@@ -368,8 +1101,14 @@ export function mount(host: HostBridge, name: string) {
     dialog.replaceChildren(form);
     dialog.scrollTop = 0;
     form.onkeydown = (e) => {
-      if (e.key === "Enter" && e.target instanceof HTMLInputElement)
+      if (
+        e.key === "Enter" &&
+        e.target instanceof HTMLInputElement &&
+        !e.isComposing
+      ) {
         e.preventDefault();
+        if (e.target === form.querySelector("input")) form.requestSubmit();
+      }
     };
     dialog.oncancel = (e) => {
       if (ok.disabled) e.preventDefault();
@@ -456,15 +1195,17 @@ export function mount(host: HostBridge, name: string) {
     notes.placeholder = "备注";
     const fillWorkspaceSelect = (selectedId: string | null) => {
       ws.replaceChildren();
-      for (const { w } of groups(data))
+      ws.add(new Option("收集箱", ""));
+      for (const w of projects())
         ws.add(
           new Option(
-            w?.name ?? "待办区",
-            w?.id ?? "",
-            false,
-            w?.id === selectedId,
+            (active === w.id ? "当前 · " : "") + w.name + " · " + domainName(w),
+            w.id,
           ),
         );
+      if (selectedId && !projects().some((w) => w.id === selectedId))
+        ws.add(new Option("项目暂不可用", selectedId));
+      ws.value = selectedId ?? "";
     };
     fillWorkspaceSelect(i.workspaceId);
 
@@ -483,7 +1224,7 @@ export function mount(host: HostBridge, name: string) {
     const pair = el("fieldset");
     pair.className = "pair";
     for (const [text, field] of [
-      ["工作区", ws],
+      ["项目", ws],
       ["优先级", priority],
     ] as const) {
       const wrap = el("label", text);
@@ -756,7 +1497,10 @@ export function mount(host: HostBridge, name: string) {
           await store.create({ ...task, lastModifiedBy: name });
           trash = false;
           saveFold(ws.value, false);
-          notify("已添加任务");
+          notify(
+            "已添加到" +
+              (projects().find((w) => w.id === ws.value)?.name ?? "收集箱"),
+          );
         } else {
           await store.update(base!, task);
         }
@@ -821,30 +1565,52 @@ export function mount(host: HostBridge, name: string) {
     check.type = "checkbox";
     check.setAttribute("aria-label", "完成 " + i.title);
     check.checked = i.status === "done";
-    check.onchange = async () => {
-      check.disabled = true;
-      const base = store.baselineOf(i);
-      try {
-        await store.update(base, {
-          ...i,
-          status: check.checked ? "done" : i.workspaceId ? "todo" : "inbox",
-          completedAt: check.checked ? new Date().toISOString() : null,
-        });
-      } catch (e) {
-        check.checked = i.status === "done";
-        check.disabled = false;
-        if (e instanceof StoreWriteError) {
-          showAlert(e.message + "，已阻止覆盖", "重新读取", () =>
-            refresh().catch(error),
-          );
-          await refresh().catch(error);
+    if (selecting) {
+      check.checked = selected.has(i.id);
+      check.setAttribute("aria-label", "选择 " + i.title);
+      check.onchange = () => {
+        if (check.checked) selected.set(i.id, store.baselineOf(i));
+        else selected.delete(i.id);
+        renderControls(
+          data.items.filter(
+            (t) =>
+              !t.deletedAt &&
+              !t.workspaceId &&
+              t.status !== "archived" &&
+              (!filter || cool(t)) &&
+              [t.title, t.notes, ...t.tags, "收集箱"]
+                .join(" ")
+                .toLowerCase()
+                .includes(search.value.trim().toLowerCase()),
+          ),
+        );
+      };
+      title.onclick = () => check.click();
+    } else
+      check.onchange = async () => {
+        check.disabled = true;
+        const base = store.baselineOf(i);
+        try {
+          await store.update(base, {
+            ...i,
+            status: check.checked ? "done" : i.workspaceId ? "todo" : "inbox",
+            completedAt: check.checked ? new Date().toISOString() : null,
+          });
+        } catch (e) {
+          check.checked = i.status === "done";
+          check.disabled = false;
+          if (e instanceof StoreWriteError) {
+            showAlert(e.message + "，已阻止覆盖", "重新读取", () =>
+              refresh().catch(error),
+            );
+            await refresh().catch(error);
+            return;
+          }
+          error(e);
           return;
         }
-        error(e);
-        return;
-      }
-      await refreshAfterSave();
-    };
+        await refreshAfterSave();
+      };
     title.className = "task";
     title.title = i.notes.trim() ? i.title + "\n" + i.notes : i.title;
     title.append(el("span", i.title));
@@ -884,18 +1650,16 @@ export function mount(host: HostBridge, name: string) {
         meta.append(due);
       }
     }
-    if (byDate) {
+    if (byDate || dayFilter) {
       const w = data.workspaces.find(
         (w) => w.id === i.workspaceId && !w.deletedAt,
       );
-      const id = w?.bindings.find(
-        (b) => b.type === "orca-workspace",
-      )?.workspaceId;
-      const ws =
-        w && id && host.open
-          ? btn("↗ " + w.name, () => host.open!(id))
-          : el("span", w?.name ?? "待办区");
-      ws.title = w?.name ?? "待办区";
+      const ws = w
+        ? btn((host.open && bindingIds(w).length ? "↗ " : "") + w.name, () =>
+            host.open && bindingIds(w).length ? jump(w) : showProject(w),
+          )
+        : el("span", i.workspaceId ? "项目暂不可用" : "收集箱");
+      ws.title = ws.textContent ?? "";
       meta.append(ws);
     }
     for (const tag of i.tags) {
@@ -959,6 +1723,7 @@ export function mount(host: HostBridge, name: string) {
         });
       }),
     );
+    if (selecting) n.lastElementChild?.remove();
     return n;
   }
 
@@ -976,174 +1741,214 @@ export function mount(host: HostBridge, name: string) {
   function render() {
     if (!data) return;
     entry.disabled = false;
-    draw(data.items);
     updateSortMenuState();
-    const q = search.value.trim().toLowerCase();
-    const todo = data.items.filter(
-      (i) => !i.deletedAt && !["done", "archived"].includes(i.status),
-    );
-    let matches = 0;
-    near.title =
-      "含逾期及未来 " + data.meta.preferences.ddlSoonDays + " 天内到期的任务";
-    for (const [b, state] of [
-      [all, !byDate && !trash],
-      [date, byDate && !soon],
-      [near, byDate && soon],
-      [cold, filter],
-    ] as const)
-      b.setAttribute("aria-pressed", String(state));
-    const scroll = list.scrollTop;
-    list.replaceChildren();
-    const match = (s: string) => s.toLowerCase().includes(q);
-    const rows = (items: Task[], workspace?: string) => {
-      const found = items.filter(
+    const q = search.value.trim().toLowerCase(),
+      scroll = list.scrollTop;
+    const spaces = projects(),
+      live = data.items.filter(
         (i) =>
-          (!filter || cool(i)) &&
-          (match(
-            workspace ??
-              data.workspaces.find((w) => w.id === i.workspaceId)?.name ??
-              "待办区",
-          ) ||
-            match([i.title, i.notes, ...i.tags].join(" "))),
+          !i.deletedAt &&
+          i.status !== "archived" &&
+          !data.workspaces.some(
+            (w) => w.id === i.workspaceId && w.archivedAt && !w.deletedAt,
+          ),
       );
-      matches += found.length;
-      return found;
-    };
-    const summary = (title: string, n: number, k: "folder" | "inbox") => {
-      const s = el("summary"),
-        text = el("span", title);
-      text.title = title;
-      s.append(icon("arrow"), icon(k), text, el("small", String(n)));
-      return s;
-    };
+    const projectOf = (i: Task) => spaces.find((w) => w.id === i.workspaceId);
+    const inDomain = (w?: Space) =>
+      !domain || (!!w && (w.domainId || "other") === domain);
+    const match = (i: Task) =>
+      (!filter || cool(i)) &&
+      [
+        projectOf(i)?.name ?? (!i.workspaceId ? "收集箱" : "项目暂不可用"),
+        i.title,
+        i.notes,
+        ...i.tags,
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(q);
+    draw(live);
+    for (const d of month.querySelectorAll<HTMLElement>("[data-date]"))
+      d.classList.toggle("selected-date", d.dataset.date === dayFilter);
+    const inboxItems = live.filter((t) => !t.workspaceId);
+    inbox.textContent =
+      "收集箱 " + inboxItems.filter((t) => t.status !== "done").length;
+    near.title = "含逾期及未来 " + data.meta.preferences.ddlSoonDays + " 天";
+    near.textContent = "临期 " + data.meta.preferences.ddlSoonDays + " 天";
+    for (const [button, value] of [
+      [all, "projects"],
+      [inbox, "inbox"],
+      [daily, "today"],
+      [date, "ddl"],
+    ] as const)
+      button.setAttribute(
+        "aria-pressed",
+        String(!dayFilter && !trash && view === value),
+      );
+    cold.setAttribute("aria-pressed", String(filter));
+    near.setAttribute("aria-pressed", String(soon));
+    const inboxRows = inboxItems.filter(match);
+    if (selecting)
+      for (const id of selected.keys())
+        if (!inboxRows.some((t) => t.id === id)) selected.delete(id);
+    renderControls(inboxRows);
+    list.replaceChildren();
+    let matches = 0;
+    function group(title: string, key: string, items: Task[], w?: Space) {
+      const visible = items.filter(match);
+      if (
+        !visible.length &&
+        (filter || !w || (q && !title.toLowerCase().includes(q)))
+      )
+        return;
+      matches += visible.length;
+      const current = !!w && w.id === active;
+      const heading = el("summary"),
+        n = el("details");
+      const label = w ? btn(title, () => showProject(w)) : el("span", title);
+      label.className = "project-name";
+      label.title = title;
+      if (w) {
+        label.setAttribute("aria-label", "查看项目 " + title);
+        label.dataset.project = w.id;
+      }
+      const holder = visible.length ? heading : el("div");
+      if (visible.length) holder.append(icon("arrow"));
+      holder.append(
+        icon(w ? "folder" : "inbox"),
+        label,
+        el("small", String(visible.filter((t) => t.status !== "done").length)),
+      );
+      if (current) holder.append(el("em", "当前"));
+      if (w)
+        holder.append(action("plus", "添加到 " + title, () => create(w.id)));
+      if (!visible.length) {
+        holder.className = "workspace-empty" + (current ? " active" : "");
+        list.append(holder);
+        return;
+      }
+      n.classList.toggle("active", current);
+      n.classList.toggle("viewed", key === viewed);
+      const collapsible = (
+        node: HTMLDetailsElement,
+        k: string,
+        initial: boolean,
+      ) => {
+        node.open = !!q || selecting || !(folded.get(k) ?? initial);
+        let last = node.open;
+        node.ontoggle = () => {
+          if (node.open !== last && node.isConnected && !q && !selecting)
+            saveFold(k, !node.open);
+          last = node.open;
+        };
+      };
+      collapsible(n, key, !current && !!w?.collapsedDefault);
+      n.append(heading, ...visible.filter((i) => i.status !== "done").map(row));
+      const done = visible.filter((i) => i.status === "done");
+      if (done.length) {
+        const completed = el("details");
+        completed.className = "completed";
+        collapsible(completed, "done:" + key, true);
+        completed.append(
+          el("summary", "已完成 · " + done.length),
+          ...done.map(row),
+        );
+        n.append(completed);
+      }
+      list.append(n);
+    }
     if (trash) {
-      const deleted = rows(data.items.filter((i) => i.deletedAt)).sort(
-        (a, b) => Date.parse(b.deletedAt!) - Date.parse(a.deletedAt!),
-      );
-      list.append(el("h4", "回收站 · " + deleted.length), ...deleted.map(row));
-      if (!deleted.length)
-        list.append(el("p", q ? "没有匹配的任务" : "回收站为空"));
-    } else if (byDate) {
-      const items = rows(
-        ddl(data.items).filter((i) => !soon || isNear(i.dueAt!)),
+      const deleted = data.items
+        .filter((i) => i.deletedAt && match(i))
+        .sort((a, b) => Date.parse(b.deletedAt!) - Date.parse(a.deletedAt!));
+      matches = deleted.length;
+      list.append(el("h4", "回收站 · " + matches), ...deleted.map(row));
+      if (!matches) list.append(el("p", q ? "没有匹配的任务" : "回收站为空"));
+    } else if (dayFilter || byDate) {
+      const filtered = live.filter(
+        (t) =>
+          match(t) &&
+          t.dueAt &&
+          (dayFilter
+            ? localDay(t.dueAt) === dayFilter
+            : inDomain(projectOf(t))),
       );
       let last = "";
-      for (const i of items) {
-        const day = localDay(i.dueAt!),
-          label = day < today() ? "已逾期" : day === today() ? "今天" : day;
+      for (const i of ddl(filtered)) {
+        const day = localDay(i.dueAt!);
+        if (
+          !dayFilter &&
+          ((soon && !isNear(day)) || (view === "today" && day > today()))
+        )
+          continue;
+        const label =
+          day < today() ? "已逾期 · " + day : day === today() ? "今天" : day;
         if (last !== label) {
-          const heading = el("h4", label);
-          if (isNear(day)) heading.className = "near";
-          list.append(heading);
+          const h = el("h4", label);
+          if (isNear(day)) h.className = "near";
+          list.append(h);
           last = label;
         }
         list.append(row(i));
+        matches++;
       }
+      if (dayFilter || view === "today") {
+        const done = filtered.filter(
+          (t) =>
+            t.status === "done" &&
+            localDay(t.dueAt!) === (dayFilter || today()),
+        );
+        if (done.length) {
+          const c = el("details");
+          c.className = "completed";
+          c.open = !!q;
+          c.append(el("summary", "已完成 · " + done.length), ...done.map(row));
+          list.append(c);
+          matches += done.length;
+        }
+      }
+    } else if (view === "inbox") {
+      group("收集箱", "", sortTasks(inboxItems, taskSort));
     } else {
-      const empty: HTMLElement[] = [];
-      for (const { w, items } of groups(data, active, taskSort)) {
-        const key = w?.id ?? "",
-          current = key === active,
-          wsName = w?.name ?? "待办区",
-          visible = rows(items, wsName);
-        if (!visible.length && (filter || q || !w)) continue;
-        const orcaId = w?.bindings.find(
-          (b) => b.type === "orca-workspace",
-        )?.workspaceId;
-
-        // Empty workspace has no collapsible children: render without expand chevron.
-        if (w && !visible.length) {
-          const rowEl = el("div");
-          rowEl.className = "workspace-empty" + (current ? " active" : "");
-          const titleSpan = el("span", wsName);
-          titleSpan.title = wsName;
-          rowEl.append(icon("folder"), titleSpan);
-          if (current) rowEl.append(el("em", "当前"));
-          rowEl.append(el("small", "0"));
-          if (orcaId && host.open) {
-            const jump = btn("↗", () => host.open!(orcaId));
-            jump.title = "打开 " + wsName;
-            jump.setAttribute("aria-label", jump.title);
-            rowEl.append(jump);
-          }
-          rowEl.append(action("plus", "添加到 " + wsName, () => create(w.id)));
-          if (!current && !q) empty.push(rowEl);
-          else list.append(rowEl);
+      const empty: Space[] = [];
+      for (const w of spaces.filter(inDomain)) {
+        const items = live.filter((i) => i.workspaceId === w.id);
+        if (
+          !items.length &&
+          !q &&
+          !filter &&
+          w.id !== active &&
+          w.id !== viewed &&
+          !domain
+        ) {
+          empty.push(w);
           continue;
         }
-
-        const n = el("details"),
-          s = summary(
-            wsName,
-            visible.filter((i) => i.status !== "done").length,
-            w ? "folder" : "inbox",
-          );
-        n.open = q
-          ? true
-          : !(
-              folded.get(key) ??
-              (!current && Boolean(w) && Boolean(w?.collapsedDefault))
-            );
-        let lastOpen = n.open;
-        n.ontoggle = () => {
-          if (n.open === lastOpen) return;
-          lastOpen = n.open;
-          if (!q && n.isConnected) {
-            const nextFold = !n.open;
-            if (folded.get(key) !== nextFold) {
-              saveFold(key, nextFold);
-            }
-          }
-        };
-        n.classList.toggle("active", current);
-        if (current) s.insertBefore(el("em", "当前"), s.lastChild);
-        if (orcaId && host.open) {
-          const jump = btn("↗", () => host.open!(orcaId));
-          jump.title = "打开 " + wsName;
-          jump.setAttribute("aria-label", jump.title);
-          s.append(jump);
-        }
-        n.append(s, ...visible.filter((i) => i.status !== "done").map(row));
-        const completed = visible.filter((i) => i.status === "done");
-        if (completed.length) {
-          const done = el("details"),
-            doneKey = "done:" + key;
-          done.className = "completed";
-          done.open = !!q || folded.get(doneKey) === false;
-          let lastDone = done.open;
-          done.ontoggle = () => {
-            if (done.open === lastDone) return;
-            lastDone = done.open;
-            if (!q && done.isConnected) {
-              const nextFold = !done.open;
-              if (folded.get(doneKey) !== nextFold) {
-                saveFold(doneKey, nextFold);
-              }
-            }
-          };
-          done.append(
-            el("summary", "已完成 · " + completed.length),
-            ...completed.map(row),
-          );
-          n.append(done);
-        }
-        list.append(n);
+        group(w.name, w.id, sortTasks(items, taskSort), w);
       }
       if (empty.length) {
-        const more = btn(
-          (showEmpty ? "收起" : "显示") + "空工作区 · " + empty.length,
+        const toggle = btn(
+          (showEmpty ? "收起" : "显示") + "空项目 · " + empty.length,
           () => {
             showEmpty = !showEmpty;
             scheduleSavePrefs({ showEmptyWorkspaces: showEmpty });
             render();
           },
         );
-        more.className = "emptyToggle";
-        list.append(more);
-        if (showEmpty) list.append(...empty);
+        toggle.className = "emptyToggle";
+        list.append(toggle);
+        if (showEmpty) for (const w of empty) group(w.name, w.id, [], w);
       }
+      if (!domain)
+        group(
+          "项目暂不可用",
+          "missing",
+          live.filter((i) => i.workspaceId && !projectOf(i)),
+        );
     }
-    count.textContent = q ? matches + " 项匹配" : todo.length + " 项待办";
+    count.textContent = q
+      ? matches + " 项匹配"
+      : live.filter((t) => t.status !== "done").length + " 项待办";
     if (!list.children.length) {
       const p = el(
         "p",
@@ -1151,17 +1956,26 @@ export function mount(host: HostBridge, name: string) {
           ? "没有匹配的任务"
           : filter
             ? "暂无冷却期任务"
-            : soon
-              ? "近期没有截止任务"
-              : byDate
-                ? "暂无待办设置了截止日期"
-                : "暂无任务，点击上方添加",
+            : dayFilter
+              ? "当天没有截止任务"
+              : trash
+                ? "回收站为空"
+                : view === "inbox"
+                  ? "收集箱已清空"
+                  : view === "projects"
+                    ? "暂无项目，点击下方新建"
+                    : view === "today"
+                      ? "今天没有待办"
+                      : "暂无符合条件的截止任务",
       );
       p.prepend(icon(q ? "search" : filter ? "leaf" : "calendar"));
       list.append(p);
     }
     list.scrollTop = scroll;
+    renderDetail();
+    syncDetailFocus();
   }
+
   const today = () => localDay();
   let dateStamp = today() + " " + new Date().getTimezoneOffset();
   function checkDate() {
@@ -1197,8 +2011,13 @@ export function mount(host: HostBridge, name: string) {
     list.setAttribute("aria-busy", "true");
     try {
       data = await store.load();
+      const initial = !prefsLoaded;
       if (!prefsLoaded) {
         const prefs = data.meta.preferences;
+        view =
+          prefs.projectView ??
+          (prefs.defaultSidebarView === "ddl" ? "ddl" : "projects");
+        byDate = view === "ddl" || view === "today";
         calendarView = prefs.calendarView;
         taskSort = prefs.taskSort;
         showEmpty = prefs.showEmptyWorkspaces;
@@ -1208,32 +2027,42 @@ export function mount(host: HostBridge, name: string) {
         draw.setMode(calendarView);
         prefsLoaded = true;
       }
-      const ctx = await host.context?.();
-      for (const s of ctx?.spaces ?? []) {
-        let w = data.workspaces.find((w) =>
-          w.bindings.some(
-            (b) => b.type === "orca-workspace" && b.workspaceId === s.id,
-          ),
-        );
-        if (!w) {
-          const ensured = await store.ensureOrcaWorkspace(s);
-          w = ensured.workspace;
-          if (!data.workspaces.some((x) => x.id === w!.id)) {
-            data.workspaces.push(w);
-          }
-        }
-        if (ctx?.active === s.id && active !== w.id) {
-          active = w.id;
-          if (!folded.has(active)) folded.set(active, false);
-        }
+      contextError = false;
+      try {
+        ctx = await host.context?.();
+        if (
+          ctx?.active &&
+          ctx.active !== skipped &&
+          (await host.recall?.("skip:" + ctx.active)) === "yes"
+        )
+          skipped = ctx.active;
+      } catch {
+        ctx = undefined;
+        contextError = true;
       }
+      const matches = ctx?.active ? owners(data.workspaces, ctx.active) : [];
+      active =
+        matches.length === 1 && !matches[0].archivedAt
+          ? matches[0].id
+          : undefined;
+      if (initial && wide.matches && view === "projects")
+        viewed = active ?? projects()[0]?.id ?? "";
       if (store.conflicts.length) {
         showAlert("待核对同步冲突 " + store.conflicts.join(", "));
       } else {
         showAlert("");
       }
-      list.inert = month.inert = false;
-      const state = JSON.stringify([data, active, taskSort, calendarView]);
+      list.removeAttribute("data-failed");
+      syncDetailFocus();
+      const state = JSON.stringify([
+        data,
+        active,
+        ctx,
+        contextError,
+        viewed,
+        taskSort,
+        calendarView,
+      ]);
       if (state !== lastSnapshot) {
         render();
         lastSnapshot = state;
@@ -1278,33 +2107,19 @@ export function mount(host: HostBridge, name: string) {
         .catch(error);
     file.value = "";
   };
-  const all = btn("工作区", () => {
-      trash = false;
-      byDate = false;
-      soon = false;
-      render();
-    }),
-    date = btn("DDL", () => {
-      trash = false;
-      byDate = true;
-      soon = false;
-      render();
-    }),
+  const all = btn("项目", () => switchView("projects")),
+    daily = btn("今日", () => switchView("today")),
+    inbox = btn("收集箱", () => switchView("inbox")),
+    date = btn("DDL", () => switchView("ddl")),
     near = btn("临期", () => {
-      soon = true;
-      trash = false;
-      byDate = true;
+      soon = !soon;
       render();
     }),
     cold = btn("冷却期", () => {
-      trash = false;
       filter = !filter;
       render();
     });
-  all.prepend(icon("folder"));
-  date.prepend(icon("calendar"));
-  cold.prepend(icon("leaf"));
-  nav.append(all, date, near, cold);
+  nav.append(daily, inbox, all, date);
   tools.append(
     action("search", "搜索 Ctrl+F", toggleSearch),
     action("refresh", "刷新", async () => {
@@ -1336,17 +2151,20 @@ export function mount(host: HostBridge, name: string) {
   }
 
   menu.append(
-    btn("新建工作区", () => {
-      const n = input("名称");
-      n.required = true;
-      n.pattern = ".*\\S.*";
-      modal("新工作区", [n], async () => {
-        const s = space(n.value.trim());
-        s.lastModifiedBy = name;
-        await store.create(s);
-      });
+    btn("新建项目", () => projectEdit()),
+    btn("新建领域", addDomain),
+    ...(host.context ? [btn("当前 Orca 工作区", contextMenu)] : []),
+    btn("已归档项目", () => {
+      const rows = data.workspaces
+        .filter((w) => !w.deletedAt && w.archivedAt)
+        .map((w) => btn(w.name, () => showProject(w)));
+      choices("已归档项目", rows.length ? rows : [el("p", "没有已归档项目")]);
     }),
     btn("回收站", () => {
+      selecting = false;
+      selected.clear();
+      dayFilter = "";
+      viewed = "";
       trash = true;
       byDate = soon = filter = false;
       render();
@@ -1386,6 +2204,10 @@ export function mount(host: HostBridge, name: string) {
   }
   tools.append(more);
   entry.id = "add-task";
+  if (host.context)
+    window.addEventListener("focus", () => {
+      if (!dialog.open) refresh().catch(error);
+    });
   host.storage
     .watch(() => refresh().catch(error))
     .then(() => refresh())

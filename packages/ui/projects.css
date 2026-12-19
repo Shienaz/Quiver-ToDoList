@@ -1,0 +1,302 @@
+/* Projects share the sidebar; only the detail pane changes layout on wide hosts. */
+nav {
+  justify-content: space-between;
+  flex-wrap: nowrap;
+}
+nav button:last-child {
+  margin-left: 0;
+}
+nav button {
+  padding-inline: 5px;
+}
+.scope,
+.project-actions,
+.detail-head,
+.detail-actions,
+.binding {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.scope,
+.project-actions {
+  justify-content: space-between;
+  font-size: 0.88rem;
+  flex: none;
+}
+.scope button,
+.scope select,
+.project-actions button {
+  font: inherit;
+  padding: 4px 7px;
+  min-height: 27px;
+  white-space: nowrap;
+}
+.scope select {
+  max-width: 46%;
+  flex: 1;
+  min-width: 0;
+  padding: 2px 4px;
+}
+.scope button[aria-pressed="true"],
+.project-actions button:nth-child(2) {
+  background: var(--tint);
+  color: var(--brand);
+  font-weight: bold;
+}
+.project-actions {
+  border-top: 1px solid var(--quiver-border);
+  padding-top: 4px;
+  flex-wrap: wrap;
+}
+main {
+  min-height: 84px;
+}
+main summary .project-name,
+.workspace-empty .project-name {
+  display: block;
+  min-width: 0;
+  text-align: left;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: inherit;
+  font-weight: 600;
+  flex: 1;
+  padding-inline: 1px;
+}
+.project-name:hover {
+  text-decoration: underline;
+}
+main details.viewed > summary {
+  box-shadow: inset 3px 0 var(--brand);
+}
+.dates .selected-date {
+  outline: 2px solid var(--brand);
+  outline-offset: -2px;
+}
+.project-detail {
+  position: fixed;
+  inset: 0;
+  background: var(--quiver-bg);
+  overflow: auto;
+  z-index: 3;
+  padding: 10px 15px;
+  color: var(--quiver-text);
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+.project-detail .detail-head {
+  margin: 4px 0 12px;
+  justify-content: space-between;
+}
+.project-detail h2 {
+  margin: 4px 0 0;
+  font-size: 1.35rem;
+  line-height: 1.32;
+}
+.detail-head small {
+  margin-right: auto;
+}
+.project-detail p,
+.project-detail small,
+.project-actions small,
+.choices small {
+  color: var(--quiver-muted);
+  line-height: 1.5;
+}
+.project-detail p {
+  white-space: pre-wrap;
+  font-size: 0.95rem;
+  margin: 6px 0 12px;
+  user-select: text;
+}
+.project-detail progress {
+  display: block;
+  appearance: none;
+  width: 100%;
+  height: 5px;
+  margin: 6px 0 16px;
+  border: 0;
+  accent-color: var(--brand);
+}
+.project-detail progress::-webkit-progress-bar {
+  background: var(--tint);
+  border-radius: 5px;
+}
+.project-detail progress::-webkit-progress-value {
+  background: var(--brand);
+  border-radius: 5px;
+}
+.project-detail button,
+.choices button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.detail-head button {
+  font-size: 0.9rem;
+  flex: none;
+}
+.binding {
+  border-bottom: 1px solid var(--quiver-border);
+  padding: 5px 0;
+}
+.binding button:first-child {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  justify-content: stretch;
+  gap: 2px;
+  text-align: left;
+  padding: 5px 2px;
+}
+.binding button:first-child > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.binding button:first-child:disabled {
+  opacity: 1;
+  color: inherit;
+}
+.binding > small,
+.binding button:last-child {
+  font-size: 0.86rem;
+  flex: none;
+}
+.binding button:last-child {
+  color: var(--quiver-muted);
+}
+.detail-actions {
+  margin-top: 16px;
+  flex-wrap: wrap;
+}
+.detail-actions button,
+.detail-head button:last-child,
+.project-actions button:hover {
+  background: var(--soft);
+}
+.choices {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: minmax(0, 1fr);
+  margin: 8px 0 12px;
+}
+.choices button {
+  justify-content: start;
+  text-align: left;
+  padding: 9px;
+  background: var(--soft);
+}
+.choices button:hover,
+.detail-actions button:hover {
+  background: var(--tint);
+}
+.choices button:disabled {
+  opacity: 0.55;
+}
+dialog h3,
+dialog p {
+  overflow-wrap: anywhere;
+}
+body > output {
+  position: fixed;
+  z-index: 5;
+  max-width: 520px;
+  margin: auto;
+}
+@media (max-width: 320px) {
+  .scope,
+  .project-actions {
+    font-size: 0.83rem;
+    gap: 3px;
+  }
+  .scope button,
+  .project-actions button {
+    padding-inline: 4px;
+  }
+  .project-detail {
+    padding: 7px 9px;
+  }
+  .detail-head button {
+    padding: 4px;
+  }
+}
+@media (max-height: 560px) {
+  body,
+  body[data-host="orca"] {
+    gap: 3px;
+    padding-block: 4px;
+  }
+  .project-detail .detail-head {
+    margin-block: 0 6px;
+  }
+  .project-detail progress {
+    margin-bottom: 9px;
+  }
+  .binding {
+    padding-block: 2px;
+  }
+  .calendar:has(.dates button:nth-of-type(8)) {
+    max-height: calc(100dvh - 292px);
+    overflow-y: auto;
+  }
+}
+@media (min-width: 821px) {
+  body:has(.project-detail:not([hidden])) {
+    margin-left: max(0px, calc(50vw - 500px));
+    max-width: min(48vw, 480px);
+  }
+  .project-detail {
+    inset: 0 auto 0 min(48vw, 480px);
+    margin-left: max(0px, calc(50vw - 500px));
+    width: min(52vw, 520px);
+    border-left: 1px solid var(--quiver-border);
+    padding: 20px 24px;
+  }
+  body:has(.project-detail:not([hidden])) .menu {
+    position: fixed;
+    right: calc(100vw - min(48vw, 480px) - max(0px, calc(50vw - 500px)) + 12px);
+  }
+}
+
+.scope {
+  flex-wrap: wrap;
+}
+.scope .project-actions {
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+}
+.scope .project-actions button:has(svg) {
+  padding: 4px;
+  background: var(--soft);
+}
+.scope .project-actions button:has(svg)::after {
+  content: "新建项目";
+}
+@media (max-width: 380px) {
+  .scope .project-actions button:has(svg)::after {
+    content: none;
+  }
+}
+.scope:has(.project-actions button:nth-child(2))
+  .project-actions
+  button:has(svg)::after {
+  content: none;
+}
+.scope:has(select) select {
+  max-width: 32%;
+}
+
+.project-detail .goal {
+  max-height: 4.5em;
+  overflow: auto;
+}
+.project-detail[aria-busy="true"] .binding {
+  pointer-events: none;
+  opacity: 0.7;
+}

@@ -54,6 +54,10 @@ export const Meta = z
       .default(null),
     preferences: z
       .object({
+        projectView: z.enum(["today", "projects", "inbox", "ddl"]).optional(),
+        domains: z
+          .array(z.object({ id: str, label: str }).passthrough())
+          .optional(),
         defaultSidebarView: z.enum(["workspace", "ddl"]).default("workspace"),
         ddlSoonDays: num.default(3),
         tombstoneRetentionDays: num.default(30),
@@ -76,6 +80,10 @@ export const Workspace = z
     name: str.min(1),
     color: str.default("#498577"),
     icon: str.default("folder"),
+    domainId: str.optional(),
+    goal: str.optional(),
+    pinned: bool.optional(),
+    archivedAt: time.nullable().optional(),
     collapsedDefault: bool.default(false),
     bindings: z
       .array(
@@ -89,6 +97,8 @@ export const Workspace = z
               "dsh-workspace",
             ]),
             workspaceId: str.optional(),
+            displayName: str.optional(),
+            branch: str.optional(),
             path: str.optional(),
           })
           .passthrough(),

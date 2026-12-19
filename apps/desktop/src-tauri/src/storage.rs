@@ -107,7 +107,12 @@ pub fn read_text_retry(path: &Path) -> ResultQ<Option<String>> {
     unreachable!()
 }
 
-fn atomic_locked(path: &Path, value: &str, guard: &Guard) -> ResultQ<()> {
+fn atomic_locked(
+    path: &Path,
+    value: &str,
+    guard: &Guard,
+    project_guard: Option<&Guard>,
+) -> ResultQ<()> {
     let parent = path.parent().ok_or("invalid path")?;
     fs::create_dir_all(parent)?;
     let mut f = tempfile::NamedTempFile::new_in(parent)?;
@@ -116,6 +121,9 @@ fn atomic_locked(path: &Path, value: &str, guard: &Guard) -> ResultQ<()> {
 
     let mut attempt: u64 = 0;
     loop {
+        if let Some(extra) = project_guard {
+            extra.check()?;
+        }
         guard.check()?;
         match f.persist(path) {
             Ok(_) => return Ok(()),
@@ -135,7 +143,7 @@ pub fn atomic_with_lock(path: &Path, value: &str, cfg: LockConfig) -> ResultQ<()
         Err(LockError::Busy) => return Err("文件正被另一端占用，请稍后重试".into()),
         Err(LockError::Io(e)) => return Err(e.into()),
     };
-    atomic_locked(path, value, &guard)
+    atomic_locked(path, value, &guard, None)
 }
 
 pub fn remove_with_lock(
@@ -272,6 +280,25 @@ pub fn conditional_write(
         Err(LockError::Io(e)) => return Err(e.into()),
     };
 
+    // Keep the shared project guard until the item is published. Same order as Node.
+    let project_guard = if rel_path.starts_with("items/") && expect["checkProject"] == true {
+        let next: Value = serde_json::from_str(next_text)?;
+        let id = next["workspaceId"].as_str().ok_or("无效项目")?;
+        if !id.starts_with("ws_") || id.len() != 29 {
+            return Err("无效项目".into());
+        }
+        let project = shard(root, &format!("workspaces/{id}.json"))?;
+        let lock = acquire_file_lock(&project.with_file_name(".bindings"), cfg)
+            .map_err(|_| "项目正在更新，请稍后重试")?;
+        let raw = read_text_retry(&project)?.ok_or("目标项目已不存在，请重新选择")?;
+        let target: Value = serde_json::from_str(&raw)?;
+        if target["id"] != id || !target["deletedAt"].is_null() || !target["archivedAt"].is_null() {
+            return Err("目标项目不可用，请重新选择".into());
+        }
+        Some(lock)
+    } else {
+        None
+    };
     let current_text = read_text_retry(&file)?;
     let (next_rev, next_deleted_at, next_valid) = parse_version_header(next_text);
     if !next_valid {
@@ -294,7 +321,7 @@ pub fn conditional_write(
     }
     match mode {
         "unconditional" => {
-            atomic_locked(&file, next_text, &guard)?;
+            atomic_locked(&file, next_text, &guard, project_guard.as_ref())?;
             Ok(json!({
                 "ok": true,
                 "text": next_text,
@@ -314,7 +341,7 @@ pub fn conditional_write(
                     "记录已存在，未覆盖写入",
                 ));
             }
-            atomic_locked(&file, next_text, &guard)?;
+            atomic_locked(&file, next_text, &guard, project_guard.as_ref())?;
             Ok(json!({
                 "ok": true,
                 "text": next_text,
@@ -384,7 +411,7 @@ pub fn conditional_write(
                 ));
             }
 
-            atomic_locked(&file, next_text, &guard)?;
+            atomic_locked(&file, next_text, &guard, project_guard.as_ref())?;
             Ok(json!({
                 "ok": true,
                 "text": next_text,
@@ -410,6 +437,34 @@ mod tests {
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn reject_archived_project_at_publish() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = LockConfig::default();
+        let path = "items/item_01J00000000000000000000001.json";
+        let id = "ws_01J00000000000000000000001";
+        let project = format!("workspaces/{id}.json");
+        let next = json!({"workspaceId":id,"revision":1}).to_string();
+        let guard = json!({"mode":"create","checkProject":true});
+        assert!(conditional_write(tmp.path(), path, &next, &guard, cfg).is_err());
+        for archived in [true, false] {
+            let archived_at = if archived {
+                json!("2026-12-01T00:00:00Z")
+            } else {
+                Value::Null
+            };
+            let row = json!({"id":id,"revision":1,"archivedAt":archived_at}).to_string();
+            atomic_with_lock(&shard(tmp.path(), &project).unwrap(), &row, cfg).unwrap();
+            let result = conditional_write(tmp.path(), path, &next, &guard, cfg);
+            if archived {
+                assert!(result.is_err());
+                assert!(!shard(tmp.path(), path).unwrap().exists());
+            } else {
+                assert_eq!(result.unwrap()["ok"], true);
+            }
+        }
     }
 
     #[test]
