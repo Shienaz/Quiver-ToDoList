@@ -57,9 +57,11 @@ try {
   mkdirSync(join(dir, "panel"));
   for (const p of ["orca-plugin.json", "panel/index.html", "README.md"])
     copyFileSync(join(plugin, p), join(dir, p));
+  copyFileSync(join(root, "LICENSE"), join(dir, "LICENSE"));
   writeFileSync(
     join(dir, "package.json"),
-    JSON.stringify({ type: "module", private: true, version }) + "\n",
+    JSON.stringify({ type: "module", private: true, version, license: "MIT" }) +
+      "\n",
   );
   const licenses = new Set();
   for (const worker of [true, false]) {

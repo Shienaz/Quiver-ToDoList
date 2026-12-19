@@ -2,7 +2,8 @@
   "manifestVersion": 2,
   "id": "quiver-todo",
   "name": "Quiver Todo",
-  "version": "0.1.5-beta.2",
+  "version": "0.1.5",
+  "license": "MIT",
   "description": "Local-first workspace tasks",
   "engines": {
     "orca": ">=1.4.259"
