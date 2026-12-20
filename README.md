@@ -36,6 +36,12 @@ Quiver-ToDoList/
     └── web-workbench/ # Cloud personal workbench & PWA
 ```
 
+## 0.2.0
+
+Quiver now organizes workspaces as long-lived **Projects** while keeping the `schemaVersion: 1` sharded JSON format. Link multiple Orca workspaces to one project, filter by domain (Research, Dev, Study, Life, Games, Personal, or custom), pin or archive projects, and preview project merges before moving tasks. Unlinking a workspace keeps all tasks intact.
+
+A dedicated **Inbox** captures unassigned items quickly without interrupting current work, and **Today** focuses on active daily deadlines. Switching Orca workspaces no longer auto-creates duplicate projects — unlinked workspaces prompt once to link, create, or skip. Both Orca and Desktop continue to coordinate local writes via cross-process locks, revision checks, and SHA-256 hashes.
+
 ## 0.1.5
 
 Update both clients together before sharing a data directory. The new local lock protocol checks owner liveness and uses a unique token for each writer. It coordinates Quiver processes on one machine. It does not coordinate simultaneous writes from separate computers or external editors.
@@ -75,6 +81,6 @@ pnpm --filter @quiver/desktop dev
 Update the version in `apps/orca-plugin/orca-plugin.json`, commit and push the source. Run `pnpm release:orca` for a local rehearsal. Run `pnpm release:orca --publish` to build and validate the isolated plugin tree and push the release branch and version tag atomically to origin. The first release has no source branch parent. Subsequent releases retain plugin history. Create a GitHub prerelease from the tag for beta builds.
 ## Desktop · Windows, macOS, Linux
 
-[Download 0.1.5](https://github.com/Shienaz/Quiver-ToDoList/releases/tag/v0.1.5) for Windows x64 (WebView2), macOS on Intel and Apple silicon, or Debian/Ubuntu amd64. The sidebar uses the host UI font when exposed, falling back to locally installed LXGW WenKai and system fonts. No font is bundled. The binaries are unsigned. Press Alt+Shift+Q to capture a task. Close hides the window. Exit from the tray menu.
+[Download 0.2.0](https://github.com/Shienaz/Quiver-ToDoList/releases/tag/v0.2.0) for Windows x64 (WebView2), macOS on Intel and Apple silicon, or Debian/Ubuntu amd64. The sidebar uses the host UI font when exposed, falling back to locally installed LXGW WenKai and system fonts. No font is bundled. The binaries are unsigned. Press Alt+Shift+Q to capture a task. Close hides the window. Exit from the tray menu.
 
 Build with `pnpm --filter @quiver/desktop bundle` on Windows. Run `node scripts/sidebar-smoke.cjs` with Chrome installed for the isolated sidebar interaction test.

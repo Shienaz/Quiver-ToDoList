@@ -6,6 +6,8 @@ import {
   writeFileSync,
   mkdirSync,
   copyFileSync,
+  cpSync,
+  existsSync,
   rmSync,
   readdirSync,
 } from "node:fs";
@@ -57,6 +59,8 @@ try {
   mkdirSync(join(dir, "panel"));
   for (const p of ["orca-plugin.json", "panel/index.html", "README.md"])
     copyFileSync(join(plugin, p), join(dir, p));
+  if (existsSync(join(plugin, "images")))
+    cpSync(join(plugin, "images"), join(dir, "images"), { recursive: true });
   copyFileSync(join(root, "LICENSE"), join(dir, "LICENSE"));
   writeFileSync(
     join(dir, "package.json"),

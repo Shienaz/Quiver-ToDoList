@@ -1,16 +1,53 @@
 {
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
   "manifestVersion": 2,
   "id": "quiver-todo",
   "name": "Quiver Todo",
-  "version": "0.2.0-beta",
+  "version": "0.2.0",
   "license": "MIT",
-  "description": "Local-first workspace tasks",
+  "description": "Local-first personal task and project sidebar for Orca and desktop — multi-workspace project bindings, inbox triage, local calendar deadlines, cooldown filter and cross-process safe sync.",
+  "author": {
+    "name": "Shienaz"
+  },
+  "repository": "https://github.com/Shienaz/Quiver-ToDoList",
+  "homepage": "https://github.com/Shienaz/Quiver-ToDoList#readme",
   "engines": {
     "orca": ">=1.4.259"
   },
   "execution": "trusted-worker",
   "pluginApi": 1,
   "main": "dist/worker.js",
+  "icon": "images/icon.png",
+  "cover": {
+    "path": "images/cover.png",
+    "alt": "Quiver Todo for Orca: Today calendar, multi-workspace projects and monochrome light and dark sidebars"
+  },
+  "screenshots": [
+    {
+      "path": "images/projects-dark.png",
+      "alt": "Quiver sidebar in dark mode: Today month calendar, Projects list with domains, and multi-Orca workspace bindings",
+      "caption": "Today calendar, projects and multi-workspace bindings",
+      "theme": "dark"
+    },
+    {
+      "path": "images/projects-light.png",
+      "alt": "Quiver sidebar in light mode: Today month calendar, Projects list with domains, and multi-Orca workspace bindings",
+      "caption": "Today calendar, projects and multi-workspace bindings",
+      "theme": "light"
+    },
+    {
+      "path": "images/inbox-conflict-dark.png",
+      "alt": "Quiver sidebar in dark mode: Inbox triage, deadline countdowns, and dual-client conflict diff with draft preservation",
+      "caption": "Inbox, deadlines and dual-client conflict protection",
+      "theme": "dark"
+    },
+    {
+      "path": "images/inbox-conflict-light.png",
+      "alt": "Quiver sidebar in light mode: Inbox triage, deadline countdowns, and dual-client conflict diff with draft preservation",
+      "caption": "Inbox, deadlines and dual-client conflict protection",
+      "theme": "light"
+    }
+  ],
   "contributes": {
     "events": [
       { "on": "workspace.changed" },
