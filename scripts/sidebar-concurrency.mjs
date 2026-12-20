@@ -19,7 +19,7 @@ const newPanel = async () => {
   await p.exposeFunction("rpc", async ({ op, path, value, expect }) => {
     if (op === "watch") return null;
     if (op === "context") return { spaces: [], active: "" };
-    if (op === "read" && fail && path === "meta.json") {
+    if ((op === "readAll" || (op === "read" && path === "meta.json")) && fail) {
       fail = false;
       throw Error("test refresh failed");
     }

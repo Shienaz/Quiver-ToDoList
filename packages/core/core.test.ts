@@ -792,3 +792,61 @@ test("disk moves reject a concurrently archived destination without changing the
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("Store.load batches via readAll and avoids double-reading normal shards on fallback", async () => {
+  const mem = new MemoryStorageAdapter();
+  const s = new Store(mem, "orca");
+  await s.load();
+  for (let n = 0; n < 20; n++) await s.create(space("WS-" + n));
+  for (let n = 0; n < 5; n++) await s.create(capture("Task-" + n));
+
+  let readAllCalls = 0,
+    readCalls = 0,
+    listCalls = 0;
+  const origReadAll = mem.readAll.bind(mem);
+  const origRead = mem.read.bind(mem);
+  const origList = mem.list.bind(mem);
+  mem.readAll = async () => {
+    readAllCalls++;
+    return origReadAll();
+  };
+  mem.read = async (p) => {
+    readCalls++;
+    return origRead(p);
+  };
+  mem.list = async (d) => {
+    listCalls++;
+    return origList(d);
+  };
+  const d1 = await s.load();
+  assert.equal(d1.workspaces.length, 20);
+  assert.equal(d1.items.length, 5);
+  assert.equal(readAllCalls, 1);
+  assert.equal(readCalls, 0);
+  assert.equal(listCalls, 0);
+
+  let fbReads = 0,
+    fbLists = 0;
+  const fallbackStore = new Store(
+    {
+      list: async (d) => {
+        fbLists++;
+        return origList(d);
+      },
+      read: async (p) => {
+        fbReads++;
+        return origRead(p);
+      },
+      write: mem.write.bind(mem),
+      conditionalWrite: mem.conditionalWrite.bind(mem),
+      remove: mem.remove.bind(mem),
+      watch: mem.watch.bind(mem),
+    },
+    "desktop",
+  );
+  const d2 = await fallbackStore.load();
+  assert.equal(d2.workspaces.length, 20);
+  assert.equal(d2.items.length, 5);
+  assert.equal(fbLists, 2);
+  assert.equal(fbReads, 1 + 20 + 5);
+});

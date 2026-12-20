@@ -121,6 +121,31 @@ export class NodeFsAdapter implements StorageAdapter {
     return this.readRaw(this.path(p));
   }
 
+  async readAll() {
+    const readDir = async (dir: "items" | "workspaces") => {
+      const files = (await this.list(dir))
+        .filter((f) => f.endsWith(".json"))
+        .sort();
+      const entries = await Promise.all(
+        files.map(async (f) => {
+          const text = await this.readRaw(this.path(dir + "/" + f));
+          return [f, text] as const;
+        }),
+      );
+      const out: Record<string, string> = {};
+      for (const [f, text] of entries) {
+        if (text !== null) out[f] = text;
+      }
+      return out;
+    };
+    const [meta, items, workspaces] = await Promise.all([
+      this.readRaw(this.path("meta.json")),
+      readDir("items"),
+      readDir("workspaces"),
+    ]);
+    return { meta, items, workspaces };
+  }
+
   async write(p: string, s: string) {
     const file = this.path(p);
     await this.withFileLock(file, (check) =>

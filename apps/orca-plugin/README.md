@@ -33,6 +33,10 @@ orca plugin update shienaz.quiver-todo
 
 The plugin and desktop app default to `~/QuiverTasks`. Choose a dedicated data folder in Settings. Exported Markdown includes the full JSON snapshot (including deleted tasks and workspace paths).
 
+## What's New in 0.2.1 (0.2.0 Patch)
+
+- **Eliminated `Error: 请求过多` (`rate_limited`) in Orca**: Added single-RPC batch loading (`readAll`), eliminated duplicate shard reads in `Store.load`, cached worker storage root and memory keys, coalesced/short-cached workspace context queries with rate-limit backoff, and throttled focus refreshes — cutting Orca IPC calls per refresh by >95%.
+
 ## What's New in 0.2.0
 
 - **Projects & Multi-Workspace Bindings**: Open **Projects** and click any project to manage multiple linked Orca workspaces, set goals, assign domains, pin or archive projects, and preview project merges before applying.

@@ -223,6 +223,17 @@ const mockConditionalHelper = () => {
                 .filter((k) => k.startsWith(path + "/"))
                 .map((k) => k.split("/")[1]);
             if (op === "read") return db[path] ?? null;
+            if (op === "readAll") {
+              const items = {},
+                workspaces = {};
+              for (const [k, v] of Object.entries(db)) {
+                if (k.startsWith("items/") && k.endsWith(".json"))
+                  items[k.slice("items/".length)] = v;
+                else if (k.startsWith("workspaces/") && k.endsWith(".json"))
+                  workspaces[k.slice("workspaces/".length)] = v;
+              }
+              return { meta: db["meta.json"] ?? null, items, workspaces };
+            }
             if (op === "write") {
               if (window.fail && path.startsWith("items/"))
                 throw Error("test write failed");

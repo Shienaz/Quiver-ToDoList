@@ -42,9 +42,16 @@ export type ConditionalWriteResult =
       message?: string;
     };
 
+export interface ShardBundle {
+  meta: string | null;
+  items: Record<string, string>;
+  workspaces: Record<string, string>;
+}
+
 export interface StorageAdapter {
   list(dir: string): Promise<string[]>;
   read(path: string): Promise<string | null>;
+  readAll?(): Promise<ShardBundle>;
   write(path: string, text: string): Promise<void>;
   conditionalWrite(
     path: string,
@@ -368,6 +375,21 @@ export class MemoryStorageAdapter implements StorageAdapter {
 
   async read(path: string): Promise<string | null> {
     return this.files.get(path) ?? null;
+  }
+
+  async readAll(): Promise<ShardBundle> {
+    const items: Record<string, string> = {};
+    const workspaces: Record<string, string> = {};
+    for (const [k, v] of this.files.entries()) {
+      if (k.startsWith("items/") && k.endsWith(".json")) {
+        const f = k.slice("items/".length);
+        if (!f.includes("/")) items[f] = v;
+      } else if (k.startsWith("workspaces/") && k.endsWith(".json")) {
+        const f = k.slice("workspaces/".length);
+        if (!f.includes("/")) workspaces[f] = v;
+      }
+    }
+    return { meta: this.files.get("meta.json") ?? null, items, workspaces };
   }
 
   async write(path: string, text: string): Promise<void> {
@@ -810,7 +832,8 @@ export class Store {
 
   async load(): Promise<Data> {
     this.conflicts = [];
-    let raw = await this.fs.read("meta.json");
+    const bundle = this.fs.readAll ? await this.fs.readAll() : null;
+    let raw = bundle ? bundle.meta : await this.fs.read("meta.json");
     let meta: MetaData;
     if (raw === null) {
       meta = Meta.parse({ lastModifiedBy: this.host });
@@ -844,19 +867,27 @@ export class Store {
     const d: Data = { meta, items: [], workspaces: [] };
     for (const dir of ["items", "workspaces"] as const) {
       const schema = dir === "items" ? Item : Workspace;
-      const files = (await this.fs.list(dir))
+      const preloaded = bundle ? { ...bundle[dir] } : null;
+      const files = (
+        preloaded ? Object.keys(preloaded) : await this.fs.list(dir)
+      )
         .filter((f) => f.endsWith(".json"))
         .sort();
-      for (const f of files) {
+      const conflictFiles = files.filter((f) => f.includes(".sync-conflict-"));
+      let mutated = false;
+      for (const f of conflictFiles) {
         const path = dir + "/" + f,
-          body = await this.fs.read(path);
+          body = preloaded ? (preloaded[f] ?? null) : await this.fs.read(path);
         if (body === null) continue;
         const a = schema.parse(JSON.parse(body)),
           name = a.id + ".json";
         if (f === name) continue;
         if (!f.startsWith(a.id + ".sync-conflict-")) throw Error(path);
         const targetPath = dir + "/" + name;
-        const other = await this.fs.read(targetPath);
+        const other =
+          preloaded && !mutated
+            ? (preloaded[name] ?? null)
+            : await this.fs.read(targetPath);
         let merged = a;
         let expect: WriteExpectation = { mode: "create" };
         if (other !== null) {
@@ -914,14 +945,25 @@ export class Store {
           this.conflicts.push(path);
           continue;
         }
+        mutated = true;
+        if (preloaded) preloaded[name] = written.text;
         if (!(await this.fs.remove(path, sha256Hex(body))))
           this.conflicts.push(path);
+        else if (preloaded) delete preloaded[f];
       }
 
-      for (const f of (await this.fs.list(dir)).sort()) {
-        if (!f.endsWith(".json") || f.includes(".sync-conflict-")) continue;
+      const finalFiles =
+        mutated && !preloaded
+          ? (await this.fs.list(dir)).filter((f) => f.endsWith(".json")).sort()
+          : (preloaded ? Object.keys(preloaded) : files)
+              .filter((f) => f.endsWith(".json"))
+              .sort();
+      for (const f of finalFiles) {
+        if (f.includes(".sync-conflict-")) continue;
         const path = dir + "/" + f;
-        const text = await this.fs.read(path);
+        const text = preloaded
+          ? (preloaded[f] ?? null)
+          : await this.fs.read(path);
         if (text === null) continue;
         const record = schema.parse(JSON.parse(text));
         if (f !== record.id + ".json") throw Error(f);

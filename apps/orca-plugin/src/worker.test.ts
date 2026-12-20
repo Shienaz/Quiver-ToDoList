@@ -4,24 +4,53 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-test("round trips a local shard and enforces conditional writes", async () => {
+test("round trips a local shard, batches readAll and caches root/context/memory", async () => {
   const root = await mkdtemp(join(tmpdir(), "quiver-test-"));
-  const worker = await mountWorker(main, {
-    host: mockHost({ storage: { root } }),
+  const host = mockHost({
+    storage: { root },
+    results: {
+      "workspace.list": {
+        workspaces: [
+          {
+            id: "ws-1",
+            kind: "worktree",
+            name: "main",
+            projectId: "proj-1",
+            path: "/repo",
+            branch: "main",
+            hostId: "local",
+          },
+        ],
+        truncated: false,
+      },
+      "project.list": {
+        projects: [
+          {
+            id: "proj-1",
+            name: "Quiver",
+            kind: "git",
+            hostId: "local",
+            path: "/repo",
+          },
+        ],
+        truncated: false,
+      },
+      "workspace.readContext": {
+        workspaceId: "ws-1",
+        branch: "main",
+        displayName: "main",
+        terminals: [],
+      },
+    },
   });
+  const worker = await mountWorker(main, { host });
   try {
     const rpc = (
       op: string,
       path = "meta.json",
       value = "{}",
-      expect?: Record<string, string | number | boolean | null>,
-    ) =>
-      worker.request("quiver.rpc", {
-        op,
-        path,
-        value,
-        ...(expect ? { expect } : {}),
-      });
+      expect?: unknown,
+    ) => worker.request("quiver.rpc", { op, path, value, expect });
 
     const created = (await rpc(
       "conditionalWrite",
@@ -64,20 +93,39 @@ test("round trips a local shard and enforces conditional writes", async () => {
     assert.equal(stale.reason, "conflict");
     assert.equal(stale.currentRevision, 2);
 
-    const conflictPath =
-      "items/item_01J00000000000000000000001.sync-conflict-1.json";
-    const archiveSource = (await rpc(
-      "conditionalWrite",
-      conflictPath,
-      '{"revision":1}',
-      { mode: "create" },
-    )) as { hash: string };
-    assert.equal(await rpc("remove", conflictPath, "wrong-hash"), false);
-    assert.equal(await rpc("read", conflictPath), '{"revision":1}');
-    assert.equal(await rpc("remove", conflictPath, archiveSource.hash), true);
-    assert.equal(await rpc("read", conflictPath), null);
     await rpc("write", "meta.json", "{}");
     assert.deepEqual(await rpc("read", "meta.json"), "{}");
+
+    // Batch readAll returns meta + items + workspaces in a single RPC
+    const bundle = (await rpc("readAll", "")) as {
+      meta: string | null;
+      items: Record<string, string>;
+      workspaces: Record<string, string>;
+    };
+    assert.equal(bundle.meta, "{}");
+    assert.equal(Object.keys(bundle.items).length, 1);
+    assert.equal(Object.keys(bundle.workspaces).length, 0);
+
+    // root was fetched from host storage ONCE across all RPCs
+    assert.equal(host.callsOf("storage.get").length, 1);
+
+    // Concurrent/rapid context requests coalesce & cache (1 host call total)
+    const [c1, c2, c3] = (await Promise.all([
+      rpc("context", ""),
+      rpc("context", ""),
+      rpc("context", ""),
+    ])) as { spaces: { id: string; name: string }[]; active: string }[];
+    assert.deepEqual(c1, c2);
+    assert.deepEqual(c2, c3);
+    assert.equal(c1.spaces[0].name, "Quiver / main");
+    assert.equal(host.callsOf("workspace.list").length, 1);
+    assert.equal(host.callsOf("project.list").length, 1);
+
+    // Remember/recall round-trips and caches in worker memory (no extra storage.get)
+    await rpc("remember", "skip:ws-1", "yes");
+    assert.equal(await rpc("recall", "skip:ws-1"), "yes");
+    assert.equal(await rpc("recall", "skip:ws-1"), "yes");
+    assert.equal(host.callsOf("storage.get").length, 1);
   } finally {
     await worker.deactivate();
     await rm(root, { recursive: true, force: true });

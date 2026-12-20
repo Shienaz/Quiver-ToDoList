@@ -1989,7 +1989,8 @@ export function mount(host: HostBridge, name: string) {
   window.addEventListener("focus", checkDate);
   document.addEventListener("visibilitychange", checkDate);
   let running: Promise<void> | undefined,
-    pending = false;
+    pending = false,
+    lastRefreshAt = 0;
   function refresh(): Promise<void> {
     if (running) {
       pending = true;
@@ -2068,6 +2069,7 @@ export function mount(host: HostBridge, name: string) {
         lastSnapshot = state;
       }
     } finally {
+      lastRefreshAt = Date.now();
       list.removeAttribute("aria-busy");
     }
   }
@@ -2206,7 +2208,8 @@ export function mount(host: HostBridge, name: string) {
   entry.id = "add-task";
   if (host.context)
     window.addEventListener("focus", () => {
-      if (!dialog.open) refresh().catch(error);
+      if (!dialog.open && Date.now() - lastRefreshAt > 1500)
+        refresh().catch(error);
     });
   host.storage
     .watch(() => refresh().catch(error))
