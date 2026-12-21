@@ -9,17 +9,30 @@ import {
 
 import {
   applyDraftToLatest,
+  applySpaceDraftToLatest,
   capture,
   cool,
   ddl,
   diffTasks,
+  displayShortCode,
+  hasRecentContext,
   assignedTo,
   bindingIds,
   builtInDomains,
+  nextShortCode,
+  normalizeCodePrefix,
+  normalizeRecentContext,
+  projectCodePrefix,
   projectOrder,
+  projectResources,
+  resolveNextStep,
+  resourceRef,
   owners,
   jumpTarget,
   sortTasks,
+  type ProjectResourceEntry,
+  type ResourceKindType,
+  type ResourceStatus,
   type Space,
   markdown,
   space,
@@ -32,6 +45,13 @@ import {
   type Task,
   type TaskSortMode,
 } from "@quiver/core";
+import {
+  defaultResourceLabel,
+  formatContextDate,
+  resourceCheckKey,
+  resourceKindLabels,
+  toResourceCheckInput,
+} from "./resume";
 import "./style.css";
 import "./projects.css";
 
@@ -179,9 +199,14 @@ export function mount(host: HostBridge, name: string) {
   function projectEdit(w?: Space, link?: Context["spaces"][number]) {
     const title = input("项目名称", w?.name ?? link?.name ?? ""),
       goal = el("textarea"),
+      codePrefix = input("短编号前缀（可选，如 PAPER）", w?.codePrefix ?? ""),
       scope = el("select");
     title.required = true;
     title.maxLength = 60;
+    codePrefix.maxLength = 8;
+    codePrefix.placeholder =
+      "留空自动生成：" +
+      (w ? projectCodePrefix({ ...w, codePrefix: undefined }) : "PRJ");
     goal.title = "项目目标（可选）";
     goal.value = w?.goal ?? "";
     goal.maxLength = 600;
@@ -192,7 +217,7 @@ export function mount(host: HostBridge, name: string) {
     const base = w && store.baselineOf(w);
     modal(
       w ? "编辑项目" : "新建项目",
-      [title, scope, goal],
+      [title, scope, codePrefix, goal],
       async () => {
         const label = title.value.trim();
         if (!label || label.length > 60)
@@ -206,10 +231,12 @@ export function mount(host: HostBridge, name: string) {
           )
         )
           throw Error("同一领域已有同名项目");
+        const cleanPrefix = normalizeCodePrefix(codePrefix.value);
         const next = {
           ...(w ?? space(label)),
           name: label,
           domainId: scope.value || undefined,
+          codePrefix: cleanPrefix || undefined,
           goal: goal.value.trim(),
           lastModifiedBy: name,
         };
@@ -228,7 +255,7 @@ export function mount(host: HostBridge, name: string) {
           search.value = "";
         }
       },
-      { draftText: () => [title.value, goal.value].join("\n") },
+      { draftText: () => [title.value, codePrefix.value, goal.value].join("\n") },
     );
     title.focus();
   }
@@ -277,6 +304,931 @@ export function mount(host: HostBridge, name: string) {
       await store.update(store.baselineOf(saved.record), w);
       await refreshAfterSave();
     });
+  }
+
+  const RESOURCE_TTL_MS = 10000;
+  const resourceCache = new Map<
+    string,
+    { status: ResourceStatus; checkedAt: number }
+  >();
+  let resourceCheckSeq = 0;
+
+  function getCachedResourceStatus(
+    entry: ProjectResourceEntry,
+  ): ResourceStatus | undefined {
+    return resourceCache.get(resourceCheckKey(toResourceCheckInput(entry)))
+      ?.status;
+  }
+
+  async function checkProjectResources(
+    w: Space,
+    force = false,
+  ): Promise<Map<string, ResourceStatus>> {
+    const entries = projectResources(w);
+    const out = new Map<string, ResourceStatus>();
+    if (!entries.length || !host.checkResources) return out;
+    const nowMs = Date.now();
+    const toCheck: ProjectResourceEntry[] = [];
+    for (const entry of entries) {
+      const key = resourceCheckKey(toResourceCheckInput(entry));
+      const hit = resourceCache.get(key);
+      if (!force && hit && nowMs - hit.checkedAt < RESOURCE_TTL_MS) {
+        out.set(entry.id, hit.status);
+      } else {
+        toCheck.push(entry);
+      }
+    }
+    if (!toCheck.length) return out;
+    const seq = ++resourceCheckSeq;
+    try {
+      const results = await host.checkResources(
+        toCheck.map(toResourceCheckInput),
+      );
+      const checkedAt = Date.now();
+      toCheck.forEach((entry, idx) => {
+        const st = results[idx];
+        if (!st) return;
+        const key = resourceCheckKey(toResourceCheckInput(entry));
+        resourceCache.set(key, { status: st, checkedAt });
+        out.set(entry.id, st);
+      });
+      if (seq === resourceCheckSeq && data) render();
+    } catch {
+      // Passive resource check failures stay silent; explicit launch reports errors.
+    }
+    return out;
+  }
+
+  function scheduleResourceCheck(w: Space) {
+    if (!host.checkResources) return;
+    const entries = projectResources(w);
+    if (!entries.length) return;
+    const nowMs = Date.now();
+    const stale = entries.some((entry) => {
+      const hit = resourceCache.get(
+        resourceCheckKey(toResourceCheckInput(entry)),
+      );
+      return !hit || nowMs - hit.checkedAt >= RESOURCE_TTL_MS;
+    });
+    if (stale) void checkProjectResources(w, false);
+  }
+
+  function openTasksOf(w: Space): Task[] {
+    return sortTasks(
+      data.items.filter(
+        (t) =>
+          !t.deletedAt &&
+          t.workspaceId === w.id &&
+          !["done", "archived"].includes(t.status),
+      ),
+      taskSort,
+    );
+  }
+
+  function saveSpaceWithConflict(
+    w: Space,
+    title: string,
+    fields: HTMLElement[],
+    buildDraft: () => Space,
+    options?: { draftText?: () => string; successNotice?: string },
+  ) {
+    const base = store.baselineOf(w);
+    const conflictBox = el("section");
+    conflictBox.className = "conflict";
+    conflictBox.hidden = true;
+
+    const renderSpaceConflict = (
+      err: StoreWriteError,
+      mctx: {
+        failure: HTMLElement;
+        ok: HTMLButtonElement;
+        form: HTMLFormElement;
+        close: () => void;
+      },
+    ) => {
+      const latest = err.parseSpace();
+      const latestHash = err.currentHash;
+      conflictBox.replaceChildren();
+      conflictBox.hidden = false;
+      conflictBox.append(
+        el("strong", "此项目已在另一端更新"),
+        el(
+          "small",
+          latest
+            ? `打开时 v${base.revision} → 另一端最新 v${latest.revision}（${latest.lastModifiedBy}）`
+            : err.message,
+        ),
+      );
+      if (latest?.recentContext) {
+        const rc = latest.recentContext;
+        const preview = [
+          rc.doneSummary ? "最新已完成：" + rc.doneSummary : "",
+          rc.blockers ? "最新待确认：" + rc.blockers : "",
+          rc.nextStepText ? "最新下一步：" + rc.nextStepText : "",
+        ]
+          .filter(Boolean)
+          .join("\n");
+        if (preview) conflictBox.append(el("small", preview));
+      }
+      const actionsRow = el("div");
+      actionsRow.className = "conflict-actions";
+      if (latest && latestHash) {
+        const mergeBtn = btn("合并并保存", async () => {
+          mctx.failure.textContent = "";
+          mctx.ok.disabled = mctx.form.inert = true;
+          try {
+            const merged = applySpaceDraftToLatest(
+              base.record,
+              latest,
+              buildDraft(),
+            );
+            await store.update(
+              {
+                record: latest,
+                revision: latest.revision,
+                hash: latestHash,
+                deletedAt: latest.deletedAt,
+              },
+              merged,
+            );
+            mctx.close();
+            notify("已合并并保存项目进展");
+            await refreshAfterSave();
+          } catch (err2) {
+            mctx.ok.disabled = mctx.form.inert = false;
+            if (err2 instanceof StoreWriteError && err2.reason === "conflict") {
+              renderSpaceConflict(err2, mctx);
+              return;
+            }
+            mctx.failure.textContent = "保存失败 · " + String(err2);
+          }
+        });
+        mergeBtn.type = "button";
+        mergeBtn.className = "primary";
+        actionsRow.append(mergeBtn);
+      }
+      const keepRemote = btn("采用另一端最新", async () => {
+        mctx.close();
+        notify("已保留另一端最新");
+        await refresh().catch(error);
+      });
+      keepRemote.type = "button";
+      actionsRow.append(keepRemote);
+      if (options?.draftText) {
+        const copyBtn = btn("复制草稿", () =>
+          copyText(options.draftText!(), "已复制草稿"),
+        );
+        copyBtn.type = "button";
+        actionsRow.append(copyBtn);
+      }
+      conflictBox.append(actionsRow);
+      mctx.ok.textContent = "重试";
+    };
+
+    modal(
+      title,
+      fields,
+      async () => {
+        await store.update(base, buildDraft());
+        if (options?.successNotice) notify(options.successNotice);
+      },
+      {
+        extraSection: conflictBox,
+        draftText: options?.draftText,
+        onError(err, mctx) {
+          if (err instanceof StoreWriteError && err.reason === "conflict") {
+            renderSpaceConflict(err, mctx);
+            return true;
+          }
+          return false;
+        },
+      },
+    );
+  }
+
+  function quickLeave(w: Space) {
+    const rc = w.recentContext;
+    const open = openTasksOf(w);
+    const nextText = input(
+      "下次先做什么（一句话，回车保存）",
+      rc?.nextStepText ?? "",
+    );
+    nextText.maxLength = 200;
+    const nextTask = el("select");
+    nextTask.title = "或直接引用已有任务";
+    nextTask.add(new Option("— 使用上方一句话 —", ""));
+    for (const t of open) {
+      nextTask.add(
+        new Option(displayShortCode(t, data.workspaces) + " " + t.title, t.id),
+      );
+    }
+    if (rc?.nextStepTaskId && open.some((t) => t.id === rc.nextStepTaskId)) {
+      nextTask.value = rc.nextStepTaskId;
+    }
+    const syncDisabled = () => {
+      nextText.disabled = Boolean(nextTask.value);
+      nextText.placeholder = nextTask.value
+        ? "已关联下方任务作为下一步"
+        : "下次先做什么（一句话，回车保存）";
+    };
+    nextTask.onchange = syncDisabled;
+    syncDisabled();
+
+    saveSpaceWithConflict(
+      w,
+      "离开「" + w.name + "」",
+      [nextText, nextTask],
+      () => {
+        const chosenTaskId = nextTask.value || null;
+        const nextRc = normalizeRecentContext({
+          ...(rc ?? {}),
+          nextStepTaskId: chosenTaskId,
+          nextStepText: chosenTaskId ? "" : nextText.value.trim(),
+          updatedAt: new Date().toISOString(),
+          updatedBy: name,
+        });
+        return { ...w, recentContext: nextRc };
+      },
+      {
+        draftText: () => nextText.value,
+        successNotice: "已记录下次入口",
+      },
+    );
+    if (!nextText.disabled) nextText.focus();
+    else nextTask.focus();
+  }
+
+  function editContext(w: Space) {
+    const rc = w.recentContext;
+    const open = openTasksOf(w);
+    const doneInput = el("textarea");
+    doneInput.title = "已完成（上次做到哪里）";
+    doneInput.placeholder = "例如：候选替换结果核对已完成";
+    doneInput.value = rc?.doneSummary ?? "";
+    doneInput.maxLength = 600;
+
+    const blockerInput = el("textarea");
+    blockerInput.title = "待确认 / 阻塞（可选）";
+    blockerInput.placeholder = "例如：替换收益能否在相同预算下复现";
+    blockerInput.value = rc?.blockers ?? "";
+    blockerInput.maxLength = 600;
+
+    const taskSelect = el("select");
+    taskSelect.title = "下一步 · 关联已有任务（推荐）";
+    taskSelect.add(new Option("— 手动填写一句下一步 —", ""));
+    for (const t of open) {
+      taskSelect.add(
+        new Option(displayShortCode(t, data.workspaces) + " " + t.title, t.id),
+      );
+    }
+    if (rc?.nextStepTaskId && open.some((t) => t.id === rc.nextStepTaskId)) {
+      taskSelect.value = rc.nextStepTaskId;
+    }
+
+    const nextTextInput = input(
+      "下一步 · 一句话（未选任务时）",
+      rc?.nextStepText ?? "",
+    );
+    nextTextInput.maxLength = 200;
+
+    const syncInputState = () => {
+      const linked = Boolean(taskSelect.value);
+      nextTextInput.disabled = linked;
+      nextTextInput.placeholder = linked
+        ? "已关联上方任务，避免重复填写"
+        : "例如：检查两组实验的候选数量和数据拆分";
+    };
+    taskSelect.onchange = syncInputState;
+    syncInputState();
+
+    saveSpaceWithConflict(
+      w,
+      "更新进展 · " + w.name,
+      [doneInput, blockerInput, taskSelect, nextTextInput],
+      () => {
+        const chosenTaskId = taskSelect.value || null;
+        const nextRc = normalizeRecentContext({
+          doneSummary: doneInput.value.trim(),
+          blockers: blockerInput.value.trim(),
+          nextStepTaskId: chosenTaskId,
+          nextStepText: chosenTaskId ? "" : nextTextInput.value.trim(),
+          resources: rc?.resources ?? [],
+          updatedAt: new Date().toISOString(),
+          updatedBy: name,
+        });
+        return { ...w, recentContext: nextRc };
+      },
+      {
+        draftText: () =>
+          [
+            doneInput.value ? "已完成: " + doneInput.value : "",
+            blockerInput.value ? "待确认: " + blockerInput.value : "",
+            nextTextInput.value ? "下一步: " + nextTextInput.value : "",
+          ]
+            .filter(Boolean)
+            .join("\n"),
+        successNotice: "已更新项目进展",
+      },
+    );
+    doneInput.focus();
+  }
+
+  function pickNextStep(w: Space, completedTask?: Task) {
+    const latestW =
+      data.workspaces.find((x) => x.id === w.id && !x.deletedAt) ?? w;
+    const rc = latestW.recentContext;
+    const open = openTasksOf(latestW);
+    const listWrap: HTMLElement[] = [];
+    const autoRecordDone = completedTask ? completedTask.title : undefined;
+
+    const applyNext = async (
+      nextTaskId: string | null,
+      nextText: string,
+      recordFinished: boolean,
+    ) => {
+      const prevDone = rc?.doneSummary?.trim() ?? "";
+      const nextDone =
+        recordFinished && autoRecordDone && !prevDone.includes(autoRecordDone)
+          ? prevDone
+            ? autoRecordDone + "；" + prevDone
+            : autoRecordDone
+          : prevDone;
+      const nextRc = normalizeRecentContext({
+        ...(rc ?? {}),
+        doneSummary: nextDone,
+        nextStepTaskId: nextTaskId,
+        nextStepText: nextTaskId ? "" : nextText.trim(),
+        resources: rc?.resources ?? [],
+        updatedAt: new Date().toISOString(),
+        updatedBy: name,
+      });
+      await store.update(store.baselineOf(latestW), {
+        ...latestW,
+        recentContext: nextRc,
+      });
+      dialog.close();
+      await refreshAfterSave();
+      notify("已更新下一步");
+    };
+
+    if (autoRecordDone) {
+      listWrap.push(el("small", "刚完成：" + autoRecordDone));
+    }
+    if (open.length) {
+      listWrap.push(el("small", "从项目待办中选择下一项"));
+      for (const t of open.slice(0, 12)) {
+        const b = btn(
+          displayShortCode(t, data.workspaces) + " · " + t.title,
+          () => applyNext(t.id, "", true),
+        );
+        listWrap.push(b);
+      }
+    } else {
+      listWrap.push(el("small", "该项目暂无未完成待办，可直接写一句下一步"));
+    }
+    const customInput = input("或手动输入一句下一步", "");
+    customInput.maxLength = 200;
+    const saveCustom = btn("保存手动下一步", async () => {
+      if (!customInput.value.trim()) {
+        customInput.focus();
+        return;
+      }
+      await applyNext(null, customInput.value.trim(), true);
+    });
+    saveCustom.className = "primary";
+    const clearNext = btn("暂不设置下一步", () => applyNext(null, "", true));
+    listWrap.push(customInput, saveCustom, clearNext);
+    choices("为「" + latestW.name + "」选择下一步", listWrap);
+  }
+
+  function addOrEditResource(w: Space, existing?: ProjectResourceEntry) {
+    const kindSel = el("select");
+    kindSel.title = "资源类型";
+    for (const k of ["folder", "repo", "note", "file", "url"] as const) {
+      kindSel.add(new Option(resourceKindLabels[k], k));
+    }
+    kindSel.value =
+      existing && existing.kind !== "orca-workspace" ? existing.kind : "folder";
+
+    const labelInput = input("显示名称", existing?.label ?? "");
+    labelInput.required = true;
+    labelInput.maxLength = 60;
+
+    const targetInput = input(
+      "本地路径或链接（如 ~/Notes/paper.md 或 obsidian://...）",
+      existing?.target ?? "",
+    );
+    targetInput.required = true;
+    targetInput.maxLength = 600;
+
+    const branchInput = input(
+      "记录分支（可选，仓库留空将自动读取）",
+      existing?.branch ?? "",
+    );
+    branchInput.maxLength = 120;
+
+    const fields: HTMLElement[] = [kindSel, labelInput, targetInput];
+    if (host.pickFolder || host.pickFile) {
+      const pickRow = el("div");
+      pickRow.className = "pick-row";
+      if (host.pickFolder) {
+        const pf = btn("选择文件夹…", async () => {
+          const picked = await host.pickFolder?.();
+          if (!picked) return;
+          targetInput.value = picked;
+          if (!labelInput.value.trim()) {
+            labelInput.value = defaultResourceLabel(
+              picked,
+              kindSel.value as ResourceKindType,
+            );
+          }
+        });
+        pf.type = "button";
+        pickRow.append(pf);
+      }
+      if (host.pickFile) {
+        const pfile = btn("选择文件…", async () => {
+          const picked = await host.pickFile?.();
+          if (!picked) return;
+          targetInput.value = picked;
+          if (kindSel.value === "folder" || kindSel.value === "repo") {
+            kindSel.value = picked.toLowerCase().endsWith(".md")
+              ? "note"
+              : "file";
+          }
+          if (!labelInput.value.trim()) {
+            labelInput.value = defaultResourceLabel(
+              picked,
+              kindSel.value as ResourceKindType,
+            );
+          }
+        });
+        pfile.type = "button";
+        pickRow.append(pfile);
+      }
+      fields.push(pickRow);
+    }
+    fields.push(branchInput);
+
+    targetInput.onblur = () => {
+      if (!labelInput.value.trim() && targetInput.value.trim()) {
+        labelInput.value = defaultResourceLabel(
+          targetInput.value,
+          kindSel.value as ResourceKindType,
+        );
+      }
+    };
+
+    const base = store.baselineOf(w);
+    modal(
+      existing ? "重新绑定资料" : "添加项目资料",
+      fields,
+      async () => {
+        const kind = kindSel.value as ResourceKindType;
+        const target = targetInput.value.trim();
+        const label =
+          labelInput.value.trim() || defaultResourceLabel(target, kind);
+        if (!target) throw Error("请填写路径或链接");
+        let recordedBranch = branchInput.value.trim();
+        if (!recordedBranch && kind !== "url" && host.checkResources) {
+          const checked = await host
+            .checkResources([{ kind, target }])
+            .catch(() => []);
+          if (checked[0]?.branch) recordedBranch = checked[0].branch;
+        }
+
+        if (
+          existing?.source === "binding" &&
+          existing.bindingIndex !== undefined
+        ) {
+          const nextBindings = structuredClone(w.bindings);
+          const b = nextBindings[existing.bindingIndex];
+          if (b) {
+            b.path = target;
+            b.displayName = label;
+            b.branch = recordedBranch || undefined;
+          }
+          await store.update(base, { ...w, bindings: nextBindings });
+        } else {
+          const prevResources = [...(w.recentContext?.resources ?? [])];
+          const updatedEntry = existing
+            ? {
+                id: existing.id,
+                kind,
+                label,
+                target,
+                ...(recordedBranch ? { branch: recordedBranch } : {}),
+              }
+            : resourceRef(kind, label, target, recordedBranch || undefined);
+          const nextResources = existing
+            ? prevResources.map((r) =>
+                r.id === existing.id ? updatedEntry : r,
+              )
+            : [...prevResources, updatedEntry];
+          const nextRc = normalizeRecentContext({
+            ...(w.recentContext ?? {}),
+            resources: nextResources,
+            updatedAt: new Date().toISOString(),
+            updatedBy: name,
+          });
+          await store.update(base, { ...w, recentContext: nextRc });
+        }
+        resourceCache.clear();
+        notify(existing ? "已更新资料绑定" : "已添加项目资料");
+      },
+      { draftText: () => [labelInput.value, targetInput.value].join("\n") },
+    );
+    labelInput.focus();
+  }
+
+  async function updateResourceBranch(
+    w: Space,
+    entry: ProjectResourceEntry,
+    newBranch: string,
+  ) {
+    const latestW =
+      data.workspaces.find((x) => x.id === w.id && !x.deletedAt) ?? w;
+    if (entry.source === "binding" && entry.bindingIndex !== undefined) {
+      const nextBindings = structuredClone(latestW.bindings);
+      if (nextBindings[entry.bindingIndex]) {
+        nextBindings[entry.bindingIndex].branch = newBranch;
+      }
+      await store.update(store.baselineOf(latestW), {
+        ...latestW,
+        bindings: nextBindings,
+      });
+    } else {
+      const nextResources = (latestW.recentContext?.resources ?? []).map((r) =>
+        r.id === entry.id ? { ...r, branch: newBranch } : r,
+      );
+      await store.update(store.baselineOf(latestW), {
+        ...latestW,
+        recentContext: normalizeRecentContext({
+          ...(latestW.recentContext ?? {}),
+          resources: nextResources,
+        }),
+      });
+    }
+    resourceCache.clear();
+    await refreshAfterSave();
+    notify("已更新记录分支为 " + newBranch);
+  }
+
+  async function updateOrcaBindingBranch(
+    w: Space,
+    workspaceId: string,
+    newBranch: string,
+  ) {
+    const latestW =
+      data.workspaces.find((x) => x.id === w.id && !x.deletedAt) ?? w;
+    const nextBindings = latestW.bindings.map((b) =>
+      b.type === "orca-workspace" && b.workspaceId === workspaceId
+        ? { ...b, branch: newBranch }
+        : b,
+    );
+    await store.update(store.baselineOf(latestW), {
+      ...latestW,
+      bindings: nextBindings,
+    });
+    await refreshAfterSave();
+    notify("已同步记录分支 " + newBranch);
+  }
+
+  async function launchResource(w: Space, entry: ProjectResourceEntry) {
+    const checkInput = toResourceCheckInput(entry);
+    let status: ResourceStatus | undefined;
+    if (host.checkResources) {
+      try {
+        const [res] = await host.checkResources([checkInput]);
+        status = res;
+        if (res) {
+          resourceCache.set(resourceCheckKey(checkInput), {
+            status: res,
+            checkedAt: Date.now(),
+          });
+        }
+      } catch {
+        status = undefined;
+      }
+    }
+    if (status && !status.exists) {
+      const rc = w.recentContext;
+      const summaryLines = [
+        rc?.doneSummary ? "已完成：" + rc.doneSummary : "",
+        rc?.blockers ? "待确认：" + rc.blockers : "",
+        rc?.nextStepText ? "下一步：" + rc.nextStepText : "",
+      ].filter(Boolean);
+      const nodes: HTMLElement[] = [
+        el("p", entry.label + " · " + (status.reason || "路径不存在或已移动")),
+        el("small", entry.target),
+      ];
+      if (summaryLines.length) {
+        nodes.push(el("small", "已保存摘要：\n" + summaryLines.join("\n")));
+      }
+      nodes.push(
+        btn("重新绑定路径", () => addOrEditResource(w, entry)),
+        btn("复制原路径", () => copyText(entry.target, "已复制路径")),
+      );
+      choices("资源路径已失效", nodes);
+      return;
+    }
+
+    const doOpen = async () => {
+      if (!host.openResource) {
+        await copyText(entry.target, "已复制路径");
+        return;
+      }
+      const res = await host.openResource(checkInput);
+      if (res.ok) notify("已打开 " + entry.label);
+      else
+        showAlert(res.message || "无法打开资源", "复制路径", () =>
+          copyText(entry.target, "已复制路径"),
+        );
+    };
+
+    if (status?.branchChanged && status.branch) {
+      const detected = status.branch;
+      const runChoice = async (fn: () => Promise<void>) => {
+        dialog.inert = true;
+        try {
+          await fn();
+          dialog.close();
+        } finally {
+          dialog.inert = false;
+        }
+      };
+      const openNow = btn(
+        "直接打开（保持当前分支 " + detected + "）",
+        () => runChoice(() => doOpen()),
+      );
+      openNow.className = "primary";
+      choices("分支已变化 · 不会自动切换", [
+        el(
+          "p",
+          `${entry.label}：记录分支为 ${entry.branch}，当前本机分支为 ${detected}。Quiver 不会自动 checkout 或覆盖代码。`,
+        ),
+        openNow,
+        btn("更新记录分支并打开", () =>
+          runChoice(async () => {
+            await updateResourceBranch(w, entry, detected);
+            await doOpen();
+          }),
+        ),
+        btn("仅更新记录分支", () =>
+          runChoice(() => updateResourceBranch(w, entry, detected)),
+        ),
+      ]);
+      return;
+    }
+
+    await doOpen();
+  }
+
+  async function resumeLauncher(w: Space) {
+    const latestW =
+      data.workspaces.find((x) => x.id === w.id && !x.deletedAt) ?? w;
+    const statusMap = await checkProjectResources(latestW, true);
+    const rc = latestW.recentContext;
+    const next = resolveNextStep(latestW, data.items, data.workspaces);
+    const nodes: HTMLElement[] = [];
+
+    const summaryBox = el("div");
+    summaryBox.className = "resume-modal-summary";
+    if (rc?.doneSummary)
+      summaryBox.append(el("p", "已完成：" + rc.doneSummary));
+    if (rc?.blockers) summaryBox.append(el("p", "待确认：" + rc.blockers));
+    if (next.kind === "task")
+      summaryBox.append(el("p", "下一步：" + next.code + " " + next.text));
+    else if (next.kind === "text")
+      summaryBox.append(el("p", "下一步：" + next.text));
+    else if (next.kind === "completed")
+      summaryBox.append(el("p", "原下一步已完成：" + next.task.title));
+    if (!summaryBox.children.length) {
+      summaryBox.append(el("small", "尚未记录上次进展，可先补充一句下一步。"));
+    }
+    nodes.push(summaryBox);
+
+    const orcaIds = [...new Set(bindingIds(latestW))];
+    const localEntries = projectResources(latestW);
+    if (orcaIds.length || localEntries.length) {
+      nodes.push(el("small", "本机资源检查（可逐项打开，分支变化不自动切换）"));
+    }
+    for (const id of orcaIds) {
+      const b = latestW.bindings.find(
+        (x) => x.type === "orca-workspace" && x.workspaceId === id,
+      )!;
+      const s = ctx?.spaces.find((x) => x.id === id);
+      const label = s?.name ?? b.displayName ?? b.path ?? id;
+      const drift = Boolean(b.branch && s?.branch && b.branch !== s.branch);
+      const stateText = !host.open
+        ? "仅在 Orca 打开"
+        : !s
+          ? "工作区不可用"
+          : drift
+            ? `分支变化 ${b.branch} → ${s.branch}`
+            : ctx?.active === id
+              ? "当前工作区"
+              : "可用";
+      const openBtn = btn(`[Orca] ${label} · ${stateText}`, async () => {
+        if (!host.open || !s) return;
+        dialog.close();
+        await jump(latestW, id);
+      });
+      openBtn.disabled = !host.open || !s || Boolean(latestW.archivedAt);
+      nodes.push(openBtn);
+    }
+    for (const entry of localEntries) {
+      const st = statusMap.get(entry.id) ?? getCachedResourceStatus(entry);
+      const missing = st ? !st.exists : false;
+      const drift = Boolean(st?.branchChanged && st.branch);
+      const badge = missing
+        ? "已失效 · 点击重绑"
+        : drift
+          ? `分支变化 ${entry.branch} → ${st!.branch}`
+          : st?.branch
+            ? `可用 · ${st.branch}`
+            : st?.exists
+              ? "可用"
+              : "点击打开";
+      const rowBtn = btn(
+        `[${resourceKindLabels[entry.kind]}] ${entry.label} · ${badge}`,
+        () => {
+          dialog.close();
+          if (missing) addOrEditResource(latestW, entry);
+          else void launchResource(latestW, entry);
+        },
+      );
+      if (missing) rowBtn.className = "resource-missing-btn";
+      nodes.push(rowBtn);
+    }
+    if (!orcaIds.length && !localEntries.length) {
+      nodes.push(el("small", "该项目尚未关联 Orca 工作区或本地资料。"));
+    }
+
+    nodes.push(
+      btn("更新进展", () => editContext(latestW)),
+      btn("添加资料", () => addOrEditResource(latestW)),
+    );
+    choices("继续工作 · " + latestW.name, nodes);
+  }
+
+  function buildResumeCard(w: Space, compact: boolean): HTMLElement {
+    const rc = w.recentContext;
+    const card = el("section");
+    card.className = "resume-card" + (compact ? " compact" : "");
+    card.dataset.project = w.id;
+
+    const head = el("div");
+    head.className = "resume-head";
+    if (compact) {
+      const titleBtn = btn(w.name, () => showProject(w));
+      titleBtn.className = "resume-title";
+      titleBtn.title = "查看项目 " + w.name;
+      head.append(titleBtn);
+    } else {
+      head.append(el("strong", "继续上次工作"));
+    }
+    if (w.paused) {
+      const pTag = el("em", "已暂停");
+      pTag.className = "paused-tag";
+      head.append(pTag);
+    }
+    const stampText = formatContextDate(rc?.updatedAt);
+    if (stampText) {
+      const stamp = el("small", "上次更新 " + stampText);
+      if (rc?.updatedBy) stamp.title = "更新端：" + rc.updatedBy;
+      head.append(stamp);
+    }
+    card.append(head);
+
+    const body = el("dl");
+    body.className = "resume-fields";
+    const addField = (
+      label: string,
+      content: HTMLElement | string,
+      cls = "",
+    ) => {
+      const dt = el("dt", label);
+      const dd = el("dd");
+      if (cls) dd.className = cls;
+      if (typeof content === "string") {
+        dd.textContent = content;
+        dd.title = content;
+      } else {
+        dd.append(content);
+      }
+      body.append(dt, dd);
+    };
+
+    if (rc?.doneSummary.trim()) addField("已完成", rc.doneSummary.trim());
+    if (rc?.blockers.trim())
+      addField("待确认", rc.blockers.trim(), "resume-blocker");
+
+    const next = resolveNextStep(w, data.items, data.workspaces);
+    if (next.kind === "task") {
+      const wrap = el("div");
+      wrap.className = "resume-next-row";
+      const taskBtn = btn(next.code + " " + next.text, () => edit(next.task));
+      taskBtn.className = "resume-next-task";
+      taskBtn.title = next.text;
+      wrap.append(taskBtn);
+      addField("下一步", wrap);
+    } else if (next.kind === "completed") {
+      const wrap = el("div");
+      wrap.className = "resume-next-row";
+      wrap.append(
+        el("span", "已完成 " + next.code + " " + next.task.title),
+        btn("选择下一项", () => pickNextStep(w, next.task)),
+      );
+      addField("下一步", wrap, "resume-next-done");
+    } else if (next.kind === "stale") {
+      const wrap = el("div");
+      wrap.className = "resume-next-row";
+      wrap.append(
+        el("span", next.fallbackText || "原下一步任务已移走"),
+        btn("选择下一项", () => pickNextStep(w)),
+      );
+      addField("下一步", wrap, "resume-next-done");
+    } else if (next.kind === "text") {
+      addField("下一步", next.text);
+    }
+
+    if (body.children.length) card.append(body);
+
+    const localEntries = projectResources(w);
+    const orcaIds = [...new Set(bindingIds(w))];
+    if (compact && (orcaIds.length || localEntries.length)) {
+      const chips = el("div");
+      chips.className = "resume-chips";
+      let shown = 0;
+      for (const id of orcaIds) {
+        if (shown >= 2) break;
+        const b = w.bindings.find(
+          (x) => x.type === "orca-workspace" && x.workspaceId === id,
+        )!;
+        const s = ctx?.spaces.find((x) => x.id === id);
+        const label = s?.name ?? b.displayName ?? "Orca 工作区";
+        const drift = Boolean(b.branch && s?.branch && b.branch !== s.branch);
+        const chip = btn((drift ? "⚠ " : "") + label, () =>
+          host.open && s ? jump(w, id) : showProject(w),
+        );
+        chip.className = "resource-chip" + (drift ? " warn" : "");
+        chip.title = drift ? `分支变化：${b.branch} → ${s!.branch}` : label;
+        chips.append(chip);
+        shown++;
+      }
+      for (const entry of localEntries) {
+        if (shown >= 4) break;
+        const st = getCachedResourceStatus(entry);
+        const missing = st ? !st.exists : false;
+        const drift = Boolean(st?.branchChanged);
+        const chip = btn(
+          (missing ? "× " : drift ? "⚠ " : "") + entry.label,
+          () => launchResource(w, entry),
+        );
+        chip.className =
+          "resource-chip" + (missing ? " missing" : drift ? " warn" : "");
+        chip.title = missing
+          ? `${entry.target}（路径已失效，点击重绑）`
+          : drift
+            ? `${entry.target}（分支变化：${entry.branch} → ${st?.branch}）`
+            : entry.target;
+        chips.append(chip);
+        shown++;
+      }
+      if (chips.children.length) card.append(chips);
+    }
+
+    const actions = el("div");
+    actions.className = "resume-actions";
+    const go = btn("继续工作", () => resumeLauncher(w));
+    go.className = "resume-go";
+    actions.append(
+      go,
+      btn("更新进展", () => editContext(w)),
+      btn("离开一句", () => quickLeave(w)),
+    );
+    card.append(actions);
+    scheduleResourceCheck(w);
+    return card;
+  }
+
+  function promptNextStepIfCompleted(taskId: string, task: Task) {
+    const targetProject = data?.workspaces.find(
+      (w) =>
+        !w.deletedAt &&
+        !w.archivedAt &&
+        w.recentContext?.nextStepTaskId === taskId,
+    );
+    if (!targetProject) return false;
+    notify(
+      "已完成「" + targetProject.name + "」的下一步",
+      async () => {
+        pickNextStep(targetProject, task);
+      },
+      "选择下一项",
+    );
+    return true;
   }
   function ask(
     title: string,
@@ -524,6 +1476,11 @@ export function mount(host: HostBridge, name: string) {
       meter = el("progress");
     head.className = links.className = line.className = "detail-head";
     head.append(btn("← 返回", hideProject), el("small", domainName(w)));
+    if (w.paused) {
+      const pt = el("em", "已暂停");
+      pt.className = "paused-tag";
+      head.append(pt);
+    }
     const title = el("h2", w.name);
     if (!w.archivedAt)
       head.append(
@@ -548,6 +1505,17 @@ export function mount(host: HostBridge, name: string) {
       el("small", "任务进度　" + done + " / " + tasks.length + " 已完成"),
       meter,
     );
+    if (hasRecentContext(w)) {
+      detail.append(buildResumeCard(w, false));
+    } else if (!w.archivedAt) {
+      const emptyResume = el("div");
+      emptyResume.className = "resume-empty";
+      emptyResume.append(
+        btn("记录上次进展", () => editContext(w)),
+        btn("离开一句", () => quickLeave(w)),
+      );
+      detail.append(emptyResume);
+    }
     const ids = [...new Set(bindingIds(w))];
     links.append(el("strong", "Orca 工作区 · " + ids.length));
     if (host.open && !w.archivedAt)
@@ -561,14 +1529,23 @@ export function mount(host: HostBridge, name: string) {
       const s = ctx?.spaces.find((s) => s.id === id),
         label = s?.name ?? b.displayName ?? b.path ?? id;
       const conflict = owners(data.workspaces, id).length > 1;
+      const branchDrift = Boolean(
+        b.branch && s?.branch && b.branch !== s.branch,
+      );
       const row = el("div"),
         link = btn("", () => jump(w, id));
       row.className = "binding";
       const text = el("span", label);
       text.title = label;
       link.append(text);
-      const sub = s?.branch || b.branch || s?.path;
-      if (sub) link.append(el("small", sub));
+      const sub = branchDrift
+        ? `分支变化：${b.branch} → ${s!.branch}`
+        : s?.branch || b.branch || s?.path;
+      if (sub) {
+        const subEl = el("small", sub);
+        if (branchDrift) subEl.className = "branch-drift";
+        link.append(subEl);
+      }
       link.disabled = !host.open || !s || !!w.archivedAt || conflict;
       row.append(
         link,
@@ -585,6 +1562,11 @@ export function mount(host: HostBridge, name: string) {
                   : "↗",
         ),
       );
+      if (branchDrift && s?.branch && !w.archivedAt) {
+        row.append(
+          btn("同步分支", () => updateOrcaBindingBranch(w, id, s.branch!)),
+        );
+      }
       if (host.open && !w.archivedAt) {
         const remove = btn("解绑", () =>
           ask(
@@ -610,13 +1592,87 @@ export function mount(host: HostBridge, name: string) {
       }
       detail.append(row);
     }
-    const refs = w.bindings.filter(
-      (b) => b.type !== "orca-workspace" && b.path,
-    );
-    if (refs.length) {
-      detail.append(el("h4", "项目资料"));
-      for (const ref of refs)
-        detail.append(btn("复制路径 · " + ref.path, () => copyText(ref.path!)));
+    const localResources = projectResources(w);
+    const resHead = el("div");
+    resHead.className = "detail-head resource-head";
+    resHead.append(el("strong", "项目资料 · " + localResources.length));
+    if (!w.archivedAt)
+      resHead.append(btn("＋ 添加资料", () => addOrEditResource(w)));
+    detail.append(resHead);
+    if (!localResources.length) {
+      detail.append(el("small", "可关联本机目录、仓库、笔记或链接，便于继续工作"));
+    } else {
+      scheduleResourceCheck(w);
+      for (const ref of localResources) {
+        const st = getCachedResourceStatus(ref);
+        const missing = st ? !st.exists : false;
+        const drift = Boolean(st?.branchChanged && st.branch);
+        const rRow = el("div");
+        rRow.className =
+          "resource-row" + (missing ? " missing" : drift ? " warn" : "");
+        const mainBtn = btn("", () => launchResource(w, ref));
+        mainBtn.className = "resource-main";
+        const rTitle = el(
+          "span",
+          `[${resourceKindLabels[ref.kind]}] ${ref.label}`,
+        );
+        rTitle.title = ref.label + "\n" + ref.target;
+        const statusDesc = missing
+          ? "路径失效 · 点击重绑"
+          : drift
+            ? `分支变化：${ref.branch} → ${st!.branch}`
+            : st?.branch
+              ? `${st.branch} · ${ref.target}`
+              : ref.target;
+        const rSub = el("small", statusDesc);
+        rSub.title = ref.target;
+        if (drift) rSub.className = "branch-drift";
+        mainBtn.append(rTitle, rSub);
+        rRow.append(mainBtn);
+        if (!w.archivedAt) {
+          rRow.append(
+            btn(missing ? "重绑" : "编辑", () => addOrEditResource(w, ref)),
+            btn("复制", () => copyText(ref.target, "已复制路径")),
+            btn("移除", () =>
+              ask(
+                "移除资料入口？",
+                ref.label + " · 仅移除 Quiver 中的引用，不会删除本地文件。",
+                "移除",
+                async () => {
+                  if (
+                    ref.source === "binding" &&
+                    ref.bindingIndex !== undefined
+                  ) {
+                    const nextBindings = w.bindings.filter(
+                      (_, idx) => idx !== ref.bindingIndex,
+                    );
+                    await patchProject(
+                      w,
+                      { bindings: nextBindings },
+                      "已移除资料",
+                    );
+                  } else {
+                    const nextResources = (
+                      w.recentContext?.resources ?? []
+                    ).filter((r) => r.id !== ref.id);
+                    await patchProject(
+                      w,
+                      {
+                        recentContext: normalizeRecentContext({
+                          ...(w.recentContext ?? {}),
+                          resources: nextResources,
+                        }),
+                      },
+                      "已移除资料",
+                    );
+                  }
+                },
+              ),
+            ),
+          );
+        }
+        detail.append(rRow);
+      }
     }
     const actions = el("div");
     actions.className = "detail-actions";
@@ -635,6 +1691,15 @@ export function mount(host: HostBridge, name: string) {
           btn("上移", () => reorder(w, -1)),
           btn("下移", () => reorder(w, 1)),
         );
+      actions.append(
+        btn(w.paused ? "恢复活跃" : "暂停", () =>
+          patchProject(
+            w,
+            { paused: !w.paused },
+            w.paused ? "已恢复活跃" : "已暂停项目",
+          ),
+        ),
+      );
       if (projects().length > 1)
         actions.append(btn("合并预览", () => mergePreview(w)));
       actions.append(
@@ -886,13 +1951,17 @@ export function mount(host: HostBridge, name: string) {
     }
   });
   let timeout: number;
-  function notify(message: string, undo?: () => Promise<void>) {
+  function notify(
+    message: string,
+    undo?: () => Promise<void>,
+    actionLabel = "撤销",
+  ) {
     notice.replaceChildren(message);
     notice.hidden = false;
     clearTimeout(timeout);
     if (undo)
       notice.append(
-        btn("撤销", async () => {
+        btn(actionLabel, async () => {
           notice.hidden = true;
           await undo();
         }),
@@ -996,10 +2065,10 @@ export function mount(host: HostBridge, name: string) {
     return n;
   }
 
-  async function copyText(text: string) {
+  async function copyText(text: string, label = "已复制草稿") {
     try {
       await navigator.clipboard.writeText(text);
-      notify("已复制草稿");
+      notify(label);
       return;
     } catch {
       const ta = document.createElement("textarea");
@@ -1010,9 +2079,9 @@ export function mount(host: HostBridge, name: string) {
       ta.select();
       try {
         document.execCommand("copy");
-        notify("已复制草稿");
+        notify(label);
       } catch {
-        notify("复制失败，请手动选中表单内容");
+        notify("复制失败，请手动选中内容");
       } finally {
         ta.remove();
       }
@@ -1083,7 +2152,8 @@ export function mount(host: HostBridge, name: string) {
           f instanceof HTMLLabelElement ||
           f instanceof HTMLFieldSetElement ||
           f instanceof HTMLDetailsElement ||
-          f instanceof HTMLButtonElement
+          f instanceof HTMLButtonElement ||
+          f instanceof HTMLDivElement
         )
           return f;
         const label = el(
@@ -1488,13 +2558,32 @@ export function mount(host: HostBridge, name: string) {
       conflictBox.scrollIntoView({ block: "nearest" });
     };
 
+    const codeBar = !creating
+      ? (() => {
+          const code = displayShortCode(i, data.workspaces);
+          const wrap = el("div");
+          wrap.className = "code-bar";
+          const b = btn("编号 " + code + " · 复制", () =>
+            copyText(code, "已复制 " + code),
+          );
+          b.type = "button";
+          wrap.append(b);
+          return wrap;
+        })()
+      : null;
+
     modal(
       creating ? "添加任务" : "编辑任务",
-      [title, due.group, pair, extra],
+      [...(codeBar ? [codeBar] : []), title, due.group, pair, extra],
       async () => {
         const task = buildDraft();
         if (creating) {
-          await store.create({ ...task, lastModifiedBy: name });
+          const shortCode = nextShortCode(
+            data.items,
+            data.workspaces,
+            task.workspaceId,
+          );
+          await store.create({ ...task, shortCode, lastModifiedBy: name });
           trash = false;
           saveFold(ws.value, false);
           notify(
@@ -1590,12 +2679,15 @@ export function mount(host: HostBridge, name: string) {
       check.onchange = async () => {
         check.disabled = true;
         const base = store.baselineOf(i);
+        const becomingDone = check.checked;
+        let savedRecord: Task = i;
         try {
-          await store.update(base, {
+          const saved = await store.update(base, {
             ...i,
-            status: check.checked ? "done" : i.workspaceId ? "todo" : "inbox",
-            completedAt: check.checked ? new Date().toISOString() : null,
+            status: becomingDone ? "done" : i.workspaceId ? "todo" : "inbox",
+            completedAt: becomingDone ? new Date().toISOString() : null,
           });
+          savedRecord = saved.record;
         } catch (e) {
           check.checked = i.status === "done";
           check.disabled = false;
@@ -1610,9 +2702,15 @@ export function mount(host: HostBridge, name: string) {
           return;
         }
         await refreshAfterSave();
+        if (becomingDone) {
+          promptNextStepIfCompleted(i.id, savedRecord);
+        }
       };
     title.className = "task";
-    title.title = i.notes.trim() ? i.title + "\n" + i.notes : i.title;
+    const taskCode = displayShortCode(i, data.workspaces);
+    title.title =
+      (i.shortCode ? "[" + i.shortCode + "] " : "") +
+      (i.notes.trim() ? i.title + "\n" + i.notes : i.title);
     title.append(el("span", i.title));
     if (i.notes.trim()) {
       const note = icon("note");
@@ -1622,6 +2720,12 @@ export function mount(host: HostBridge, name: string) {
     }
     box.append(title);
     const meta = el("small");
+    if (i.shortCode) {
+      const codeEl = el("span", i.shortCode);
+      codeEl.className = "task-code";
+      codeEl.title = "短编号 " + taskCode;
+      meta.append(codeEl);
+    }
     if (i.dueAt) {
       const d = localDay(i.dueAt),
         left = remaining(d);
@@ -1760,6 +2864,8 @@ export function mount(host: HostBridge, name: string) {
       (!filter || cool(i)) &&
       [
         projectOf(i)?.name ?? (!i.workspaceId ? "收集箱" : "项目暂不可用"),
+        displayShortCode(i, data.workspaces),
+        i.shortCode ?? "",
         i.title,
         i.notes,
         ...i.tags,
@@ -1820,6 +2926,11 @@ export function mount(host: HostBridge, name: string) {
         el("small", String(visible.filter((t) => t.status !== "done").length)),
       );
       if (current) holder.append(el("em", "当前"));
+      if (w?.paused) {
+        const pt = el("em", "已暂停");
+        pt.className = "paused-tag";
+        holder.append(pt);
+      }
       if (w)
         holder.append(action("plus", "添加到 " + title, () => create(w.id)));
       if (!visible.length) {
@@ -1910,8 +3021,26 @@ export function mount(host: HostBridge, name: string) {
     } else if (view === "inbox") {
       group("收集箱", "", sortTasks(inboxItems, taskSort));
     } else {
+      const scoped = spaces.filter(inDomain);
+      if (!q && !filter) {
+        const activeProj = active
+          ? scoped.find((w) => w.id === active && hasRecentContext(w))
+          : undefined;
+        const recentProj =
+          activeProj ??
+          scoped
+            .filter((w) => !w.paused && hasRecentContext(w))
+            .sort(
+              (a, b) =>
+                Date.parse(b.recentContext?.updatedAt ?? b.updatedAt) -
+                Date.parse(a.recentContext?.updatedAt ?? a.updatedAt),
+            )[0];
+        if (recentProj) {
+          list.append(buildResumeCard(recentProj, true));
+        }
+      }
       const empty: Space[] = [];
-      for (const w of spaces.filter(inDomain)) {
+      for (const w of scoped) {
         const items = live.filter((i) => i.workspaceId === w.id);
         if (
           !items.length &&
@@ -2211,6 +3340,28 @@ export function mount(host: HostBridge, name: string) {
       if (!dialog.open && Date.now() - lastRefreshAt > 1500)
         refresh().catch(error);
     });
+  if (host.onCommand) {
+    host.onCommand((action) => {
+      if (!data) return;
+      if (action === "quickAdd") {
+        if (!dialog.open)
+          create(active ?? null, view === "today" ? today() : null);
+      } else if (action === "showToday") {
+        switchView("today");
+      } else if (action === "resumeProject") {
+        const activeProj = active
+          ? projects().find((w) => w.id === active)
+          : undefined;
+        if (activeProj) {
+          showProject(activeProj);
+          if (hasRecentContext(activeProj)) void resumeLauncher(activeProj);
+          else editContext(activeProj);
+        } else {
+          switchView("projects");
+        }
+      }
+    });
+  }
   host.storage
     .watch(() => refresh().catch(error))
     .then(() => refresh())

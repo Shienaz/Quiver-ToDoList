@@ -2,6 +2,8 @@ import { mount } from "@quiver/ui";
 import type {
   ConditionalWriteResult,
   HostBridge,
+  ResourceCheckInput,
+  ResourceStatus,
   WriteExpectation,
 } from "@quiver/core";
 
@@ -10,9 +12,17 @@ declare const orca: {
     event: "theme",
     fn: (theme: { colorScheme: "dark" | "light" }) => void,
   ): unknown;
+  shell?: {
+    openExternal(
+      url: string,
+    ): Promise<{ opened: boolean; reason?: string }>;
+  };
   plugin: {
     request<T>(name: string, input: unknown): Promise<T>;
-    on(key: string, handler: () => void): { dispose(): void };
+    on(
+      key: string,
+      handler: (payload?: unknown) => void,
+    ): { dispose(): void };
   };
 };
 
@@ -39,7 +49,7 @@ const OrcaHostBridge: HostBridge = {
       rpc<ConditionalWriteResult>("conditionalWrite", p, s, expect),
     remove: (p, hash) => rpc("remove", p, hash),
     async watch(fn) {
-      const d = orca.plugin.on("quiver.changed", fn);
+      const d = orca.plugin.on("quiver.changed", () => fn());
       await rpc("watch");
       return () => d.dispose();
     },
@@ -50,6 +60,44 @@ const OrcaHostBridge: HostBridge = {
   recall: (k) => rpc("recall", k),
   context: () => rpc("context"),
   open: (id) => rpc("open", id),
+  checkResources: (items: ResourceCheckInput[]) =>
+    rpc<ResourceStatus[]>("checkResources", "", JSON.stringify(items)),
+  async openResource(item: ResourceCheckInput) {
+    if (
+      item.kind === "url" &&
+      /^(https?:|mailto:)/i.test(item.target.trim()) &&
+      orca.shell?.openExternal
+    ) {
+      const res = await orca.shell.openExternal(item.target.trim());
+      return res.opened
+        ? { ok: true }
+        : {
+            ok: false,
+            message:
+              res.reason === "cancelled" ? "已取消打开链接" : "无法打开链接",
+          };
+    }
+    return rpc<{ ok: boolean; message?: string }>(
+      "openResource",
+      "",
+      JSON.stringify(item),
+    );
+  },
+  onCommand(fn) {
+    const d = orca.plugin.on("quiver.command", (payload) => {
+      const action =
+        payload && typeof payload === "object"
+          ? (payload as { action?: unknown }).action
+          : undefined;
+      if (typeof action === "string" && action) fn(action);
+    });
+    void rpc<string>("takePendingCommand")
+      .then((action) => {
+        if (action) fn(action);
+      })
+      .catch(() => {});
+    return () => d.dispose();
+  },
 };
 
 orca.on(

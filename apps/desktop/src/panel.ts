@@ -1,5 +1,11 @@
 import { mount } from "@quiver/ui";
-import type { ConditionalWriteResult, WriteExpectation } from "@quiver/core";
+import type {
+  ConditionalWriteResult,
+  ResourceCheckInput,
+  ResourceStatus,
+  ShardBundle,
+  WriteExpectation,
+} from "@quiver/core";
 
 declare const window: Window & {
   __TAURI__: {
@@ -23,6 +29,7 @@ mount(
     storage: {
       list: (p) => call("list", p),
       read: (p) => call("read", p),
+      readAll: () => call<ShardBundle>("readAll"),
       write: (p, v) => call("write", p, v),
       conditionalWrite: (p, v, expect) =>
         call<ConditionalWriteResult>("conditionalWrite", p, v, expect),
@@ -37,7 +44,16 @@ mount(
     },
     settings: () => call("settings"),
     configure: (root, key) => call("configure", root, key),
+    checkResources: (items: ResourceCheckInput[]) =>
+      call<ResourceStatus[]>("checkResources", "", JSON.stringify(items)),
+    openResource: (item: ResourceCheckInput) =>
+      call<{ ok: boolean; message?: string }>(
+        "openResource",
+        "",
+        JSON.stringify(item),
+      ),
     pickFolder: () => core.invoke("pick_folder", {}),
+    pickFile: () => core.invoke("pick_file", {}),
     pin: () => call("pin"),
   },
   "desktop",

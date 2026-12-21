@@ -62,6 +62,21 @@ export interface StorageAdapter {
   watch(fn: () => void): Promise<() => void>;
 }
 
+export interface ResourceCheckInput {
+  kind: "folder" | "repo" | "note" | "file" | "url" | "orca-workspace";
+  target: string;
+  recordedBranch?: string;
+}
+
+export interface ResourceStatus {
+  exists: boolean;
+  kind?: "dir" | "file" | "url" | "workspace" | "missing";
+  branch?: string;
+  branchChanged?: boolean;
+  canOpen: boolean;
+  reason?: string;
+}
+
 export interface HostBridge {
   storage: StorageAdapter;
   settings(): Promise<{ root: string; shortcut?: string }>;
@@ -73,8 +88,14 @@ export interface HostBridge {
   recall?(key: string): Promise<string>;
   remember?(key: string, value: string): Promise<void>;
   open?(id: string): Promise<void>;
+  checkResources?(items: ResourceCheckInput[]): Promise<ResourceStatus[]>;
+  openResource?(
+    item: ResourceCheckInput,
+  ): Promise<{ ok: boolean; message?: string }>;
   pickFolder?(): Promise<string | null>;
+  pickFile?(): Promise<string | null>;
   pin?(): Promise<boolean>;
+  onCommand?(fn: (action: string) => void): () => void;
 }
 
 export interface RecordBaseline<T = Task | Space> {
@@ -896,6 +917,7 @@ export class Store {
           if (
             [
               "id",
+              "shortCode",
               "title",
               "notes",
               "status",
@@ -904,6 +926,14 @@ export class Store {
               "workspaceId",
               "subtasks",
               "links",
+              "domainId",
+              "goal",
+              "pinned",
+              "paused",
+              "codePrefix",
+              "archivedAt",
+              "bindings",
+              "recentContext",
             ].some(
               (k) =>
                 JSON.stringify((a as Record<string, unknown>)[k]) !==

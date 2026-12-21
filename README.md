@@ -1,94 +1,128 @@
-# Quiver-ToDoList
+<p align="center">
+  <img src="apps/orca-plugin/images/icon.png" alt="Quiver" width="96" />
+</p>
 
-> Local-First cross-platform todo & personal workbench — capture ideas anytime, ride quota cooldown windows, and keep deadlines synced across all hosts.
+<h1 align="center">Quiver</h1>
 
-## 0.2.1 (0.2.0 Patch)
+<p align="center">
+  <strong>Local-first personal task &amp; project workbench for Orca and Desktop.</strong><br />
+  Pick up right where you left off — share one sharded-JSON folder across Orca and the standalone desktop app with cross-process lock protection.
+</p>
 
-Fixes Orca IPC rate-limiting (`Error: 请求过多`) on workspaces with many projects by batching shard reads (`readAll`), removing duplicate passes in `Store.load`, caching the data directory root and workspace context in the Orca worker, debouncing change notifications, and throttling rapid focus refreshes.
+<p align="center">
+  <a href="https://github.com/Shienaz/Quiver-ToDoList/releases/latest"><img src="https://img.shields.io/github/v/release/Shienaz/Quiver-ToDoList?label=release&amp;color=222222" alt="Latest release" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-222222" alt="License: MIT" /></a>
+</p>
 
-## 0.2.0-beta · Local preview
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="apps/orca-plugin/images/projects-dark.png" />
+    <img src="apps/orca-plugin/images/projects-light.png" alt="Quiver sidebar: Today calendar, projects by domain, and multi-Orca workspace bindings" width="900" />
+  </picture>
+</p>
 
-[Download the 0.2.0-beta prerelease](https://github.com/Shienaz/Quiver-ToDoList/releases/tag/v0.2.0-beta) or install this exact plugin build with `orca plugin install Shienaz/Quiver-ToDoList@v0.2.0-beta`. The stable desktop release remains [0.1.5](https://github.com/Shienaz/Quiver-ToDoList/releases/tag/v0.1.5).
+## Highlights
 
-Projects reuse existing workspace IDs. Select a project name to view all linked Orca workspaces, choose a specific entry, or unlink it without deleting any tasks. Unrecognized workspaces require an explicit choice. The desktop shows linked entries without switching Orca. Use **Inbox** to capture a title, then move selected tasks to a project. Calendar dates filter the list. Shift-click a date for quick editing or capture. Press N to add and / to search.
+- **Resume Last Work (`0.2.2`)** — Keep a lightweight manual summary per project (*Done*, *Blockers*, *Next Step* linked to an open task or one-sentence leave prompt, and *Paused* status). Checking off a project's next-step task prompts you to pick the next item.
+- **Local Resource Check & Safe Open (`0.2.2`)** — Attach local folders, Git repositories, notes, files, or URLs alongside Orca workspaces. Quiver verifies paths on disk, detects Git branch changes without ever auto-checking-out or overwriting, and keeps your saved summary with one-click rebinding if a path moves.
+- **Readable Task Short Codes (`0.2.2`)** — Every task keeps a ULID primary key while displaying a short reference code (e.g. `PAPER-12`, `DEV-4`, `INB-2`) that is searchable and one-click copyable for notes, commits, and agent chats.
+- **Orca Native Ergonomics (`0.2.2`)** — Bottom status bar badge showing today/overdue counts and the active project's next step, command palette actions & shortcuts (`Mod+Alt+Q`, `Mod+Alt+N`), and a custom monochrome double-check sidebar icon — with **zero** extra host permissions.
+- **Projects & Multi-Workspace Bindings** — Organize workspaces as long-lived projects across domains (Research, Dev, Study, Life, Games, Personal, or custom), link multiple Orca workspaces to one project, pin/pause/archive projects, and unlink without deleting tasks.
+- **Inbox, Today & Local Calendar** — Fast capture in **Inbox**, daily focus in **Today**, week/month/collapsed calendar with local-day overdue & deadline countdowns, plus a **Cooldown** filter for low-energy or quota-cooldown windows.
+- **Cross-Process Safe Sync** — Node (Orca) and Rust (Desktop) coordinate writes on `~/QuiverTasks` using `.lock` exclusive locks, revision checks, and SHA-256 content hashes. Stale edits never silently overwrite newer changes or resurrect deleted tasks: drafts stay open with field-level diff preview and safe merge.
 
-Upgrade both clients before editing shared files. Older clients may recreate unlinked projects and ignore project archives. Back up the data directory before rolling back. Project merge is preview-only in this beta. Cross-device file synchronization can still produce conflicts. Review these before changing associations.
+<details>
+<summary>Inbox, deadlines &amp; dual-client conflict protection screenshots</summary>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="apps/orca-plugin/images/inbox-conflict-dark.png" />
+    <img src="apps/orca-plugin/images/inbox-conflict-light.png" alt="Quiver inbox triage, deadlines and conflict resolution diff" width="900" />
+  </picture>
+</p>
+</details>
 
-After building the panels, run `pnpm exec tsx scripts/sidebar-projects.mjs` for isolated project and inbox checks with a temporary data directory.
+## Install
 
-## Overview
+### Orca Plugin
 
-**Quiver-ToDoList** is a Local-First task and personal workbench system backed by sharded JSON files and Syncthing, designed to stay effortlessly in sync across:
-
-- **Desktop App** (Rust + Tauri v2, system tray & global quick capture)
-- **Orca Plugin** (sidebar panel + workspace/project integration)
-- **Obsidian Plugin** (desktop & mobile Vault support)
-- **VS Code Extension** (UI-kind sidebar compatible with WSL / SSH)
-- **DeepSeek Harness (`dsh`) Plugin**
-- **Cloud Web Workbench & Mobile PWA**
-
-## Planned Monorepo Layout
-
-```text
-Quiver-ToDoList/
-├── packages/
-│   ├── core/          # @quiver/core — JSON schema, NodeFsAdapter, Markdown codec
-│   └── ui/            # @quiver/ui   — shared sidebar & workbench UI
-└── apps/
-    ├── desktop/       # Rust + Tauri v2 desktop app
-    ├── orca-plugin/   # Orca sidebar plugin
-    └── web-workbench/ # Cloud personal workbench & PWA
-```
-
-## 0.2.1 (0.2.0 Patch)
-
-Fixes Orca IPC rate-limiting (`Error: 请求过多`) on workspaces with many projects by batching shard reads (`readAll`), removing duplicate passes in `Store.load`, caching the data directory root and workspace context in the Orca worker, debouncing change notifications, and throttling rapid focus refreshes.
-
-## 0.2.0
-
-Quiver now organizes workspaces as long-lived **Projects** while keeping the `schemaVersion: 1` sharded JSON format. Link multiple Orca workspaces to one project, filter by domain (Research, Dev, Study, Life, Games, Personal, or custom), pin or archive projects, and preview project merges before moving tasks. Unlinking a workspace keeps all tasks intact.
-
-A dedicated **Inbox** captures unassigned items quickly without interrupting current work, and **Today** focuses on active daily deadlines. Switching Orca workspaces no longer auto-creates duplicate projects — unlinked workspaces prompt once to link, create, or skip. Both Orca and Desktop continue to coordinate local writes via cross-process locks, revision checks, and SHA-256 hashes.
-
-## 0.1.5
-
-Update both clients together before sharing a data directory. The new local lock protocol checks owner liveness and uses a unique token for each writer. It coordinates Quiver processes on one machine. It does not coordinate simultaneous writes from separate computers or external editors.
-
-Markdown imports compare edited fields against the embedded snapshot. Review conflicts before retrying. JSON imports retain the local record on divergent equal revisions or deletion conflicts. Tasks follow existing Orca bindings when the mapping is unambiguous. View preferences save only the settings changed on that client.
-
-Both the Orca plugin and standalone desktop app now enforce cross-process conditional writes with file locks, revision checks and SHA-256 content hashes. Stale task forms no longer silently overwrite newer changes or resurrect deleted tasks: conflicts keep the draft open, preview field-level diffs, guard against concurrent third edits, and let you merge onto the latest version, reload, keep the remote version, or save as a copy.
-
-Calendar view mode (week, month, collapsed), workspace fold states and task sort preference persist in `meta.json` while reopening anchored on local today. Empty workspaces no longer show unused expand chevrons, long titles show full tooltips alongside notes, and failed post-save refreshes offer a one-click reload action.
-
-## Orca plugin
-
-Requires Orca 1.4.259 or later. Install the self-contained plugin from GitHub.
+Requires **Orca 1.4.274** or later. Search **Quiver Todo** in Orca Settings → Plugins (Orca Community Plugins), or install via CLI:
 
 ```sh
 orca plugin install Shienaz/Quiver-ToDoList@orca-plugin-release
 ```
 
-Review the permissions and repeat the approval command printed by Orca. Update with `orca plugin update shienaz.quiver-todo`. The plugin and desktop app default to `~/QuiverTasks`. Use a dedicated data folder. Exported Markdown includes a snapshot of all records, including deleted tasks and workspace paths.
+Update anytime with:
+
+```sh
+orca plugin update shienaz.quiver-todo
+```
+
+### Desktop App (Windows, macOS, Linux)
+
+Download the latest release from [GitHub Releases](https://github.com/Shienaz/Quiver-ToDoList/releases/latest) (Windows x64 NSIS / portable `.exe`, macOS Apple Silicon & Intel `.zip`, Linux `.deb`).
+
+- Global quick capture: `Alt+Shift+Q` (customizable in Settings).
+- Closing the window hides to the system tray; quit from the tray menu.
+- Both Orca and Desktop default to `~/QuiverTasks` and share data safely on the same machine (`schemaVersion: 1` sharded JSON).
+
+## Permissions Transparency (Orca)
+
+Quiver declares only **two** minimal Orca host capabilities: `storage:own` and `workspace:read`. It uses `trusted-worker` solely to read/write your local `~/QuiverTasks` shards, check/open local resources you explicitly attach to a project, and query/switch Orca workspaces (`workspace.list`, `project.list`, `workspace.open`). It makes **no network requests**, reads **no credentials or SSH keys**, never runs arbitrary shell commands (only invokes the OS native file/URL opener on explicit user click), and never modifies terminals or agents.
+
+## Monorepo Layout
+
+```text
+Quiver-ToDoList/
+├── packages/
+│   ├── core/          # @quiver/core — schema, conditional writes, NodeFsAdapter, resource checks, Markdown codec
+│   └── ui/            # @quiver/ui   — shared monochrome sidebar, calendar, projects & resume UI
+├── apps/
+│   ├── desktop/       # Rust + Tauri v2 desktop app (tray, global shortcut, cross-process storage)
+│   └── orca-plugin/   # Orca sidebar plugin (worker, panel, status bar, commands & keybindings)
+└── scripts/           # Smoke, concurrency, projects, resume, cross-process race & release scripts
+```
+
+## Release Notes
+
+### 0.2.2
+
+- **Resume Last Work**: Added `recentContext` (*Done*, *Blockers*, *Next Step* task link or one-sentence prompt, attached local resources, timestamps) and `paused` project state on `Workspace` (fully `schemaVersion: 1` backward-compatible with cross-process conflict merge).
+- **Local Resource Verification & Safe Launch**: Added read-only filesystem checks and `.git/HEAD` branch drift detection (both Node & Rust, no shell execution), branch-drift warnings without auto-checkout, safe OS opening, and moved-path rebinding with saved summary preservation.
+- **Readable Task Short Codes**: Added per-project short codes (e.g. `PAPER-12`, `INB-1`, customizable project prefix) searchable and one-click copyable while keeping ULID primary keys.
+- **Orca Native Polish**: Added bottom status bar focus item (`contributes.statusBarItems`), command palette commands & shortcuts (`Mod+Alt+Q`, `Mod+Alt+N`), and Quiver's inline double-check SVG sidebar icon — still strictly `storage:own` + `workspace:read`.
+
+### 0.2.1 (0.2.0 Patch)
+
+Fixes Orca IPC rate-limiting (`Error: 请求过多`) on workspaces with many projects by batching shard reads (`readAll`), removing duplicate passes in `Store.load`, caching the data directory root and workspace context in the Orca worker, debouncing change notifications, and throttling rapid focus refreshes.
+
+### 0.2.0
+
+Organizes workspaces as long-lived **Projects** (`schemaVersion: 1` compatible) with multi-Orca workspace bindings, domain filters (Research, Dev, Study, Life, Games, Personal, and custom), pin/archive, merge preview, and dedicated **Inbox** & **Today** views.
+
+### 0.1.5
+
+Enforces cross-process conditional writes (`.lock` exclusive locks, revision checks, SHA-256 content hashes) across Node and Rust, field-level conflict diff & draft preservation, remote delete protection, and persisted view preferences.
 
 ## Development
 
 ```sh
 pnpm install --frozen-lockfile
+pnpm typecheck
 pnpm build
 pnpm test
+cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
+orca plugin test apps/orca-plugin
+orca plugin validate apps/orca-plugin
 node scripts/sidebar-smoke.cjs
 node --import tsx scripts/sidebar-concurrency.mjs
+node --import tsx scripts/sidebar-projects.mjs
+node --import tsx scripts/sidebar-resume.mjs
 cargo build --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
 node --import tsx scripts/cross-process-race.mjs
-orca plugin test apps/orca-plugin
-pnpm --filter @quiver/desktop dev
 ```
 
-## Publish the plugin
+Build the Windows desktop bundle with `pnpm --filter @quiver/desktop bundle`. Rehearse or publish the Orca plugin with `pnpm release:orca` / `pnpm release:orca --publish`.
 
-Update the version in `apps/orca-plugin/orca-plugin.json`, commit and push the source. Run `pnpm release:orca` for a local rehearsal. Run `pnpm release:orca --publish` to build and validate the isolated plugin tree and push the release branch and version tag atomically to origin. The first release has no source branch parent. Subsequent releases retain plugin history. Create a GitHub prerelease from the tag for beta builds.
-## Desktop · Windows, macOS, Linux
+## License
 
-[Download 0.2.1](https://github.com/Shienaz/Quiver-ToDoList/releases/tag/v0.2.1) for Windows x64 (WebView2), macOS on Intel and Apple silicon, or Debian/Ubuntu amd64. The sidebar uses the host UI font when exposed, falling back to locally installed LXGW WenKai and system fonts. No font is bundled. The binaries are unsigned. Press Alt+Shift+Q to capture a task. Close hides the window. Exit from the tray menu.
-
-Build with `pnpm --filter @quiver/desktop bundle` on Windows. Run `node scripts/sidebar-smoke.cjs` with Chrome installed for the isolated sidebar interaction test.
+[MIT](LICENSE)

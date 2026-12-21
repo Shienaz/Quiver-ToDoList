@@ -2,10 +2,11 @@
 mod storage;
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::{
     fs,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::Mutex,
 };
 use storage::{
@@ -31,6 +32,259 @@ fn config(a: &AppHandle) -> ResultQ<PathBuf> {
 
 fn is_archive_path(p: &Path) -> bool {
     p.components().any(|c| c.as_os_str() == "conflicts_archive")
+}
+
+fn home_dir_path() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+}
+
+fn expand_home(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed == "~" {
+        if let Some(home) = home_dir_path() {
+            return home;
+        }
+    } else if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+        if let Some(home) = home_dir_path() {
+            return home.join(rest);
+        }
+    }
+    PathBuf::from(trimmed)
+}
+
+fn is_safe_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains(['\r', '\n', '\0']) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("mailto:")
+        || lower.starts_with("obsidian://")
+}
+
+fn read_git_branch(path: &Path) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    let mut dir = if meta.is_dir() {
+        path.to_path_buf()
+    } else {
+        path.parent()?.to_path_buf()
+    };
+    for _ in 0..5 {
+        let git_entry = dir.join(".git");
+        if let Ok(gm) = fs::metadata(&git_entry) {
+            let head_path = if gm.is_dir() {
+                Some(git_entry.join("HEAD"))
+            } else if gm.is_file() {
+                fs::read_to_string(&git_entry).ok().and_then(|content| {
+                    let line = content.trim();
+                    let rest = line
+                        .strip_prefix("gitdir:")
+                        .or_else(|| line.strip_prefix("GITDIR:"))?
+                        .trim();
+                    let p = PathBuf::from(rest);
+                    Some(if p.is_absolute() {
+                        p.join("HEAD")
+                    } else {
+                        dir.join(p).join("HEAD")
+                    })
+                })
+            } else {
+                None
+            };
+            if let Some(hp) = head_path {
+                if let Ok(head) = fs::read_to_string(hp) {
+                    let trimmed = head.trim();
+                    if let Some(branch) = trimmed.strip_prefix("ref: refs/heads/") {
+                        return Some(branch.trim().to_string());
+                    }
+                    if trimmed.len() >= 7
+                        && trimmed.len() <= 40
+                        && trimmed.chars().all(|c| c.is_ascii_hexdigit())
+                    {
+                        return Some(format!("HEAD@{}", &trimmed[..7]));
+                    }
+                }
+                return None;
+            }
+        }
+        if !dir.pop() {
+            break;
+        }
+    }
+    None
+}
+
+fn check_one_resource(item: &Value) -> Value {
+    let kind = item["kind"].as_str().unwrap_or("");
+    let target = item["target"].as_str().unwrap_or("").trim();
+    let recorded = item["recordedBranch"].as_str().unwrap_or("").trim();
+    if target.is_empty() {
+        return json!({
+            "exists": false,
+            "kind": "missing",
+            "canOpen": false,
+            "reason": "资源路径为空"
+        });
+    }
+    if kind == "url" {
+        if is_safe_url(target) {
+            return json!({
+                "exists": true,
+                "kind": "url",
+                "canOpen": true
+            });
+        }
+        return json!({
+            "exists": false,
+            "kind": "missing",
+            "canOpen": false,
+            "reason": "仅支持 http / https / mailto / obsidian 链接"
+        });
+    }
+    if kind == "orca-workspace" {
+        return json!({
+            "exists": false,
+            "kind": "workspace",
+            "canOpen": false,
+            "reason": "请在 Orca 侧核对工作区状态"
+        });
+    }
+    let resolved = expand_home(target);
+    match fs::metadata(&resolved) {
+        Ok(meta) => {
+            let entry_kind = if meta.is_dir() { "dir" } else { "file" };
+            let branch = read_git_branch(&resolved);
+            let branch_changed = match (&branch, recorded.is_empty()) {
+                (Some(b), false) => b != recorded,
+                _ => false,
+            };
+            let mut obj = Map::new();
+            obj.insert("exists".into(), json!(true));
+            obj.insert("kind".into(), json!(entry_kind));
+            if let Some(b) = branch {
+                obj.insert("branch".into(), json!(b));
+            }
+            if branch_changed {
+                obj.insert("branchChanged".into(), json!(true));
+            }
+            obj.insert("canOpen".into(), json!(true));
+            Value::Object(obj)
+        }
+        Err(_) => json!({
+            "exists": false,
+            "kind": "missing",
+            "canOpen": false,
+            "reason": "路径不存在或已移动"
+        }),
+    }
+}
+
+fn spawn_open(target: &str, is_dir: bool) -> std::io::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        if is_dir {
+            Command::new("explorer.exe")
+                .arg(target)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?;
+        } else {
+            Command::new("rundll32.exe")
+                .args(["url.dll,FileProtocolHandler", target])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?;
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = is_dir;
+        Command::new("open")
+            .arg(target)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        Ok(())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = is_dir;
+        Command::new("xdg-open")
+            .arg(target)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        Ok(())
+    }
+}
+
+fn open_one_resource(item: &Value) -> Value {
+    let kind = item["kind"].as_str().unwrap_or("");
+    let target = item["target"].as_str().unwrap_or("").trim();
+    if target.is_empty() {
+        return json!({ "ok": false, "message": "资源路径为空" });
+    }
+    if kind == "url" {
+        if !is_safe_url(target) {
+            return json!({ "ok": false, "message": "不支持的链接协议" });
+        }
+        return match spawn_open(target, false) {
+            Ok(()) => json!({ "ok": true }),
+            Err(e) => json!({ "ok": false, "message": format!("无法打开链接 · {e}") }),
+        };
+    }
+    if kind == "orca-workspace" {
+        return json!({ "ok": false, "message": "请使用 Orca 侧栏切换工作区" });
+    }
+    let resolved = expand_home(target);
+    let meta = match fs::metadata(&resolved) {
+        Ok(m) => m,
+        Err(_) => return json!({ "ok": false, "message": "路径不存在或已移动，请重新绑定" }),
+    };
+    let target_str = resolved.to_string_lossy().into_owned();
+    match spawn_open(&target_str, meta.is_dir()) {
+        Ok(()) => json!({ "ok": true }),
+        Err(e) => json!({ "ok": false, "message": format!("打开失败 · {e}") }),
+    }
+}
+
+fn read_all_shards(root: &Path) -> ResultQ<Value> {
+    let canon = storage::canonical_root(root);
+    let meta = read_text_retry(&canon.join("meta.json"))?;
+    let read_dir_map = |sub: &str| -> ResultQ<Map<String, Value>> {
+        let dir = canon.join(sub);
+        fs::create_dir_all(&dir)?;
+        let mut map = Map::new();
+        let mut names = fs::read_dir(&dir)?
+            .map(|f| f.map(|x| x.file_name().to_string_lossy().to_string()))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        names.sort();
+        for name in names {
+            if !name.ends_with(".json") {
+                continue;
+            }
+            if let Some(text) = read_text_retry(&dir.join(&name))? {
+                map.insert(name, Value::String(text));
+            }
+        }
+        Ok(map)
+    };
+    let items = read_dir_map("items")?;
+    let workspaces = read_dir_map("workspaces")?;
+    Ok(json!({
+        "meta": meta,
+        "items": items,
+        "workspaces": workspaces
+    }))
 }
 
 fn setup_state(a: &AppHandle, root: PathBuf, key: String) -> ResultQ<State> {
@@ -67,6 +321,22 @@ fn perform_file_op(
     expect: Option<&Value>,
 ) -> ResultQ<Value> {
     let cfg = LockConfig::default();
+    if op == "readAll" {
+        return read_all_shards(root);
+    }
+    if op == "checkResources" {
+        let parsed: Value = serde_json::from_str(v)?;
+        let arr = parsed.as_array().ok_or("invalid resources batch")?;
+        if arr.len() > 40 {
+            return Err("too many resources".into());
+        }
+        let out: Vec<Value> = arr.iter().map(check_one_resource).collect();
+        return Ok(Value::Array(out));
+    }
+    if op == "openResource" {
+        let parsed: Value = serde_json::from_str(v)?;
+        return Ok(open_one_resource(&parsed));
+    }
     if op == "list" && matches!(p, "items" | "workspaces") {
         let dir = storage::canonical_root(root).join(p);
         fs::create_dir_all(&dir)?;
@@ -137,6 +407,15 @@ async fn pick_folder(window: tauri::WebviewWindow) -> Option<String> {
         .pick_folder()
         .await
         .map(|folder| folder.path().to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+async fn pick_file(window: tauri::WebviewWindow) -> Option<String> {
+    rfd::AsyncFileDialog::new()
+        .set_parent(&window)
+        .pick_file()
+        .await
+        .map(|file| file.path().to_string_lossy().into_owned())
 }
 
 #[tauri::command]
@@ -271,7 +550,7 @@ fn main() {
                 let _ = w.hide();
             }
         })
-        .invoke_handler(tauri::generate_handler![local, pick_folder])
+        .invoke_handler(tauri::generate_handler![local, pick_folder, pick_file])
         .run(tauri::generate_context!())
         .expect("Quiver startup")
 }
@@ -285,4 +564,71 @@ fn atomic_and_paths() {
     atomic_with_lock(&f, "{\"a\":2}", cfg).unwrap();
     assert_eq!(fs::read_to_string(f).unwrap(), "{\"a\":2}");
     assert!(shard(tmp.path(), "items/../bad.json").is_err())
+}
+
+#[test]
+fn resources_check_branch_and_read_all() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let git = repo.join(".git");
+    fs::create_dir_all(&git).unwrap();
+    fs::write(git.join("HEAD"), "ref: refs/heads/exp-retrieval\n").unwrap();
+    let note = repo.join("notes.md");
+    fs::write(&note, "# notes").unwrap();
+
+    // Detect git branch and branch drift without shell execution
+    let checked = check_one_resource(&json!({
+        "kind": "repo",
+        "target": repo.to_string_lossy(),
+        "recordedBranch": "main"
+    }));
+    assert_eq!(checked["exists"], json!(true));
+    assert_eq!(checked["kind"], json!("dir"));
+    assert_eq!(checked["branch"], json!("exp-retrieval"));
+    assert_eq!(checked["branchChanged"], json!(true));
+
+    // Worktree .git file pointer also resolves branch
+    let wt = tmp.path().join("wt");
+    let wt_git = tmp.path().join("wt-gitdir");
+    fs::create_dir_all(&wt).unwrap();
+    fs::create_dir_all(&wt_git).unwrap();
+    fs::write(wt_git.join("HEAD"), "ref: refs/heads/paper-draft\n").unwrap();
+    fs::write(
+        wt.join(".git"),
+        format!("gitdir: {}\n", wt_git.to_string_lossy()),
+    )
+    .unwrap();
+    assert_eq!(read_git_branch(&wt).as_deref(), Some("paper-draft"));
+
+    // Missing path and unsafe URL are cleanly rejected
+    let missing = check_one_resource(&json!({
+        "kind": "file",
+        "target": tmp.path().join("moved.md").to_string_lossy()
+    }));
+    assert_eq!(missing["exists"], json!(false));
+    assert_eq!(missing["canOpen"], json!(false));
+    let bad_url = check_one_resource(&json!({
+        "kind": "url",
+        "target": "javascript:alert(1)"
+    }));
+    assert_eq!(bad_url["exists"], json!(false));
+    let ok_url = check_one_resource(&json!({
+        "kind": "url",
+        "target": "obsidian://open?vault=notes"
+    }));
+    assert_eq!(ok_url["exists"], json!(true));
+
+    // readAll bundles meta, items, workspaces cleanly
+    let store_root = tmp.path().join("store");
+    let cfg = LockConfig::default();
+    atomic_with_lock(&shard(&store_root, "meta.json").unwrap(), "{\"revision\":1}", cfg).unwrap();
+    atomic_with_lock(
+        &shard(&store_root, "items/item_01J00000000000000000000001.json").unwrap(),
+        "{\"id\":\"item_01J00000000000000000000001\"}",
+        cfg,
+    )
+    .unwrap();
+    let bundle = read_all_shards(&store_root).unwrap();
+    assert_eq!(bundle["meta"], json!("{\"revision\":1}"));
+    assert!(bundle["items"]["item_01J00000000000000000000001.json"].is_string());
 }

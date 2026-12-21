@@ -38,6 +38,14 @@ function canonicalRoot(root: string): string {
   }
 }
 
+export {
+  expandHome,
+  isSafeUrl,
+  readGitBranch,
+  checkLocalResource,
+  openLocalResource,
+  type SpawnLauncher,
+} from "./node-resources";
 export class NodeFsAdapter implements StorageAdapter {
   private own = new Map<string, string>();
   private lockTimeoutMs: number;

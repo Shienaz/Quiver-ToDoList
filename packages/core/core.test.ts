@@ -1,16 +1,31 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NodeFsAdapter } from "./node";
 import {
+  NodeFsAdapter,
+  checkLocalResource,
+  openLocalResource,
+  readGitBranch,
+} from "./node";
+import {
+  applySpaceDraftToLatest,
   assignedTo,
   bindingIds,
+  displayShortCode,
+  hasRecentContext,
   jumpTarget,
+  nextShortCode,
+  normalizeRecentContext,
   owners,
+  projectCodePrefix,
   projectOrder,
+  projectResources,
+  resolveNextStep,
+  resourceRef,
+  summarizeStatusBar,
   applyDraftToLatest,
   capture,
   cool,
@@ -849,4 +864,212 @@ test("Store.load batches via readAll and avoids double-reading normal shards on 
   assert.equal(d2.items.length, 5);
   assert.equal(fbLists, 2);
   assert.equal(fbReads, 1 + 20 + 5);
+});
+
+test("0.2.2: readable short codes, recentContext, paused ordering, conflict merge and statusBar summary", async () => {
+  const research = {
+    ...space("大论文"),
+    domainId: "research",
+    codePrefix: "paper",
+  };
+  const dev = { ...space("Quiver-ToDoList"), domainId: "dev" };
+  const game = { ...space("塞尔达"), domainId: "games", paused: true };
+  assert.equal(projectCodePrefix(research), "PAPER");
+  assert.equal(projectCodePrefix(dev), "QUIV");
+  assert.equal(projectCodePrefix(game), "GAME");
+  assert.equal(projectCodePrefix(null), "INB");
+
+  // Paused projects sort after active projects
+  assert.deepEqual(
+    [game, dev, { ...research, pinned: true }].sort(projectOrder).map((w) => w.name),
+    ["大论文", "Quiver-ToDoList", "塞尔达"],
+  );
+
+  const workspaces = [research, dev, game];
+  const t1 = {
+    ...capture("检查候选数量", research.id),
+    shortCode: nextShortCode([], workspaces, research.id),
+    dueAt: "2026-12-21",
+  };
+  assert.equal(t1.shortCode, "PAPER-1");
+  const t2 = {
+    ...capture("补充消融预算表", research.id),
+    shortCode: nextShortCode([t1], workspaces, research.id),
+    dueAt: "2026-12-20",
+  };
+  assert.equal(t2.shortCode, "PAPER-2");
+  const legacyTask = capture("旧任务", dev.id);
+  assert.match(displayShortCode(legacyTask, workspaces), /^QUIV-[0-9A-Z]{4}$/);
+  assert.equal(nextShortCode([t1, t2], workspaces, null), "INB-1");
+
+  // RecentContext & resolveNextStep lifecycle (task -> completed -> stale -> text)
+  const res1 = resourceRef("repo", "实验仓库", "/repo", "main");
+  const withCtx = {
+    ...research,
+    bindings: [
+      { type: "orca-workspace" as const, workspaceId: "orca-res", branch: "main" },
+      { type: "path" as const, path: "/repo", displayName: "重复路径" },
+      { type: "obsidian-folder" as const, path: "/notes", displayName: "研究笔记" },
+    ],
+    recentContext: normalizeRecentContext({
+      doneSummary: "完成基线结果核对",
+      blockers: "待确认预算对照",
+      nextStepTaskId: t1.id,
+      resources: [res1],
+      updatedAt: "2026-12-21T08:00:00.000Z",
+      updatedBy: "orca",
+    }),
+  };
+  assert.equal(hasRecentContext(withCtx), true);
+  assert.equal(projectResources(withCtx).length, 2); // deduped /repo + /notes
+  const stepOpen = resolveNextStep(withCtx, [t1, t2], [withCtx, dev]);
+  assert.equal(stepOpen.kind, "task");
+  if (stepOpen.kind === "task") {
+    assert.equal(stepOpen.code, "PAPER-1");
+    assert.equal(stepOpen.text, "检查候选数量");
+  }
+  const t1Done = { ...t1, status: "done" as const };
+  const stepDone = resolveNextStep(withCtx, [t1Done, t2], [withCtx, dev]);
+  assert.equal(stepDone.kind, "completed");
+
+  // Status bar summary highlights overdue + active project next step within schema limits
+  const snap = {
+    meta: Meta.parse({}),
+    workspaces: [withCtx, dev, game],
+    items: [t1, t2],
+  };
+  const sb = summarizeStatusBar(snap, "orca-res", "2026-12-21");
+  assert.equal(sb.todayCount, 1);
+  assert.equal(sb.overdueCount, 1);
+  assert.equal(sb.openCount, 2);
+  assert.equal(sb.tone, "danger");
+  assert.ok(sb.text.length <= 64);
+  assert.ok(sb.tooltip.length <= 256);
+  assert.match(sb.text, /逾期 1/);
+  assert.match(sb.tooltip, /大论文/);
+
+  // Markdown round-trip preserves shortCode, recentContext, paused, codePrefix losslessly
+  assert.deepEqual(parseMarkdown(markdown(snap), snap, "test"), snap);
+
+  // Dual-client concurrent recentContext edit merges cleanly via applySpaceDraftToLatest
+  const mem = new MemoryStorageAdapter();
+  const sA = new Store(mem, "orca");
+  const sB = new Store(mem, "desktop");
+  await sA.create(withCtx);
+  const wA = (await sA.load()).workspaces[0];
+  const wB = (await sB.load()).workspaces[0];
+  const baseA = sA.baselineOf(wA);
+  const baseB = sB.baselineOf(wB);
+
+  await sA.update(baseA, {
+    ...wA,
+    recentContext: { ...wA.recentContext!, doneSummary: "A 更新了已完成" },
+  });
+  let err: StoreWriteError | undefined;
+  try {
+    await sB.update(baseB, {
+      ...wB,
+      recentContext: { ...wB.recentContext!, blockers: "B 更新了阻塞" },
+    });
+  } catch (e) {
+    err = e as StoreWriteError;
+  }
+  assert.ok(err instanceof StoreWriteError && err.reason === "conflict");
+  const latest = err.parseSpace()!;
+  const merged = applySpaceDraftToLatest(baseB.record, latest, {
+    ...wB,
+    recentContext: { ...wB.recentContext!, blockers: "B 更新了阻塞" },
+  });
+  await sB.update(
+    {
+      record: latest,
+      revision: latest.revision,
+      hash: err.currentHash!,
+      deletedAt: latest.deletedAt,
+    },
+    merged,
+  );
+  const finalW = (await sA.load()).workspaces[0];
+  assert.equal(finalW.revision, 3);
+  assert.equal(finalW.recentContext?.doneSummary, "A 更新了已完成");
+  assert.equal(finalW.recentContext?.blockers, "B 更新了阻塞");
+
+  // Sync-conflict file modifying recentContext is NOT silently overwritten
+  await mem.write(
+    "workspaces/" + finalW.id + ".sync-conflict-2026.json",
+    JSON.stringify({
+      ...finalW,
+      recentContext: { ...finalW.recentContext!, doneSummary: "另一台设备修改" },
+    }),
+  );
+  await sA.load();
+  assert.equal(sA.conflicts.length, 1);
+});
+
+test("0.2.2: Node local resource checks detect git branch drift, worktrees, missing paths and reject unsafe URLs", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "quiver-res-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const repo = join(root, "repo");
+  await mkdir(join(repo, ".git"), { recursive: true });
+  await writeFile(join(repo, ".git", "HEAD"), "ref: refs/heads/exp-budget\n");
+  const note = join(repo, "notes.md");
+  await writeFile(note, "# Notes");
+
+  const wt = join(root, "wt");
+  const wtGit = join(root, "wt-git");
+  await mkdir(wt, { recursive: true });
+  await mkdir(wtGit, { recursive: true });
+  await writeFile(join(wtGit, "HEAD"), "ref: refs/heads/paper-rev2\n");
+  await writeFile(join(wt, ".git"), "gitdir: " + wtGit + "\n");
+
+  assert.equal(await readGitBranch(repo), "exp-budget");
+  assert.equal(await readGitBranch(note), "exp-budget");
+  assert.equal(await readGitBranch(wt), "paper-rev2");
+
+  const checkedRepo = await checkLocalResource({
+    kind: "repo",
+    target: repo,
+    recordedBranch: "main",
+  });
+  assert.equal(checkedRepo.exists, true);
+  assert.equal(checkedRepo.kind, "dir");
+  assert.equal(checkedRepo.branch, "exp-budget");
+  assert.equal(checkedRepo.branchChanged, true);
+
+  const missing = await checkLocalResource({
+    kind: "file",
+    target: join(root, "moved-away.md"),
+  });
+  assert.equal(missing.exists, false);
+  assert.equal(missing.canOpen, false);
+
+  const badUrl = await checkLocalResource({
+    kind: "url",
+    target: "javascript:alert(1)",
+  });
+  assert.equal(badUrl.exists, false);
+  const obsidianUrl = await checkLocalResource({
+    kind: "url",
+    target: "obsidian://open?vault=Research",
+  });
+  assert.equal(obsidianUrl.exists, true);
+
+  const launched: { cmd: string; args: string[] }[] = [];
+  const fakeLauncher = async (cmd: string, args: string[]) => {
+    launched.push({ cmd, args });
+  };
+  const openOk = await openLocalResource(
+    { kind: "note", target: note },
+    fakeLauncher,
+  );
+  assert.equal(openOk.ok, true);
+  assert.equal(launched.length, 1);
+  assert.ok(launched[0].args.includes(note));
+
+  const openMissing = await openLocalResource(
+    { kind: "note", target: join(root, "nope.md") },
+    fakeLauncher,
+  );
+  assert.equal(openMissing.ok, false);
+  assert.equal(launched.length, 1);
 });

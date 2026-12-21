@@ -300,3 +300,255 @@ body > output {
   pointer-events: none;
   opacity: 0.7;
 }
+
+/* 0.2.2: Resume last work card, local resources, paused tag & task short codes */
+.resume-card {
+  border: 1px solid var(--quiver-border);
+  background: var(--soft);
+  border-radius: 10px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  display: grid;
+  gap: 6px;
+}
+.resume-card.compact {
+  padding: 7px 9px;
+  margin-bottom: 7px;
+  gap: 5px;
+}
+.resume-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.resume-head strong {
+  font-size: 0.94rem;
+  letter-spacing: 0;
+}
+.resume-head small {
+  margin-left: auto;
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+.resume-title {
+  font-weight: 700;
+  font-size: 0.94rem;
+  padding: 0;
+  justify-content: start;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.resume-title:hover {
+  background: none;
+  text-decoration: underline;
+}
+.resume-fields {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 3px 8px;
+  font-size: 0.86rem;
+  line-height: 1.4;
+}
+.resume-fields dt {
+  color: var(--quiver-muted);
+  white-space: nowrap;
+  font-size: 0.8rem;
+  padding-top: 1px;
+}
+.resume-fields dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.resume-card:not(.compact) .resume-fields dd {
+  -webkit-line-clamp: unset;
+  white-space: pre-wrap;
+}
+.resume-blocker {
+  padding-left: 6px;
+  border-left: 2px solid var(--brand);
+}
+.resume-next-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+.resume-next-task {
+  padding: 0;
+  justify-content: start;
+  text-align: left;
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.resume-next-task:hover {
+  background: none;
+  text-decoration: underline;
+}
+.resume-next-done button {
+  padding: 2px 7px;
+  font-size: 0.8rem;
+  background: var(--cta);
+  color: light-dark(#fff, #131313);
+  border-radius: 6px;
+}
+.resume-chips,
+.resume-actions,
+.resume-empty,
+.pick-row,
+.code-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.resource-chip {
+  font-size: 0.78rem;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--quiver-border);
+  background: var(--quiver-bg);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.resource-chip.warn {
+  border-color: var(--brand);
+  font-weight: 600;
+}
+.resource-chip.missing {
+  border-style: dashed;
+  color: var(--quiver-muted);
+}
+.resume-actions button,
+.resume-empty button {
+  font-size: 0.82rem;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: var(--quiver-bg);
+  border: 1px solid var(--quiver-border);
+}
+.resume-actions .resume-go {
+  background: var(--cta);
+  color: light-dark(#fff, #131313);
+  border-color: transparent;
+  font-weight: 600;
+}
+.resume-empty {
+  margin: 0 0 8px;
+}
+.resume-modal-summary {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--soft);
+  border: 1px solid var(--quiver-border);
+  display: grid;
+  gap: 4px;
+}
+.resume-modal-summary p {
+  margin: 0;
+  text-align: left;
+  font-size: 0.88rem;
+  color: var(--quiver-text);
+  white-space: pre-wrap;
+}
+.resource-head {
+  margin-top: 12px;
+}
+.resource-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  border-bottom: 1px solid var(--quiver-border);
+  padding: 5px 0;
+  min-width: 0;
+}
+.resource-row .resource-main {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  justify-content: stretch;
+  gap: 2px;
+  text-align: left;
+  padding: 4px 2px;
+}
+.resource-row .resource-main > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.resource-row > button:not(.resource-main) {
+  font-size: 0.82rem;
+  padding: 3px 5px;
+  color: var(--quiver-muted);
+  flex: none;
+}
+.resource-row.missing .resource-main > span {
+  text-decoration: line-through;
+  color: var(--quiver-muted);
+}
+.branch-drift {
+  color: var(--ink) !important;
+  font-weight: 600;
+}
+.resource-missing-btn {
+  border: 1px dashed var(--brand) !important;
+}
+.paused-tag {
+  background: var(--soft);
+  color: var(--quiver-muted);
+  border: 1px solid var(--quiver-border);
+  font-size: 0.76rem;
+  padding: 0 5px;
+}
+.task-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.75rem;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--soft);
+  color: var(--quiver-muted);
+  flex: none;
+}
+.code-bar button,
+.pick-row button {
+  font-size: 0.82rem;
+  padding: 4px 8px;
+  border: 1px solid var(--quiver-border);
+  background: var(--soft);
+}
+@media (max-width: 320px) {
+  .resume-card {
+    padding: 6px 7px;
+  }
+  .resume-actions button,
+  .resume-empty button {
+    padding: 3px 6px;
+    font-size: 0.78rem;
+  }
+  .resource-row > button:not(.resource-main) {
+    padding: 2px 4px;
+    font-size: 0.76rem;
+  }
+}
+@media (max-height: 560px) {
+  .resume-empty {
+    margin-bottom: 4px;
+  }
+  .resume-empty button {
+    padding: 2px 6px;
+    font-size: 0.78rem;
+  }
+}

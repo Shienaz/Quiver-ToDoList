@@ -1,6 +1,6 @@
 import { assert, mockHost, mountWorker, test } from "orca/testing";
 import * as main from "../dist/worker.js";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -126,6 +126,143 @@ test("round trips a local shard, batches readAll and caches root/context/memory"
     assert.equal(await rpc("recall", "skip:ws-1"), "yes");
     assert.equal(await rpc("recall", "skip:ws-1"), "yes");
     assert.equal(host.callsOf("storage.get").length, 1);
+  } finally {
+    await worker.deactivate();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("0.2.2: worker checks local resources, updates status bar with active next step, and handles commands", async () => {
+  const root = await mkdtemp(join(tmpdir(), "quiver-022-"));
+  const repoDir = join(root, "sample-repo");
+  await mkdir(join(repoDir, ".git"), { recursive: true });
+  await writeFile(
+    join(repoDir, ".git", "HEAD"),
+    "ref: refs/heads/exp-022\n",
+  );
+  const host = mockHost({
+    storage: { root },
+    results: {
+      "statusBar.update": { ok: true },
+      "workspace.list": {
+        workspaces: [
+          {
+            id: "ws-active",
+            kind: "worktree",
+            name: "main",
+            projectId: "proj-1",
+            path: repoDir,
+            branch: "exp-022",
+            hostId: "local",
+          },
+        ],
+        truncated: false,
+      },
+      "project.list": {
+        projects: [
+          {
+            id: "proj-1",
+            name: "Thesis",
+            kind: "git",
+            hostId: "local",
+            path: repoDir,
+          },
+        ],
+        truncated: false,
+      },
+      "workspace.readContext": {
+        workspaceId: "ws-active",
+        branch: "exp-022",
+        displayName: "main",
+        terminals: [],
+      },
+    },
+  });
+  const worker = await mountWorker(main, { host });
+  try {
+    const rpc = (op: string, path = "", value = "", expect?: unknown) =>
+      worker.request("quiver.rpc", { op, path, value, expect });
+
+    // Create linked project with recentContext nextStepText
+    const wsId = "ws_01J00000000000000000000001";
+    const createdWs = (await rpc(
+      "conditionalWrite",
+      "workspaces/" + wsId + ".json",
+      JSON.stringify({
+        schemaVersion: 1,
+        revision: 1,
+        updatedAt: "2026-12-21T08:00:00.000Z",
+        createdAt: "2026-12-21T08:00:00.000Z",
+        lastModifiedBy: "orca",
+        deletedAt: null,
+        sortOrder: 0,
+        id: wsId,
+        name: "大论文",
+        color: "#498577",
+        icon: "folder",
+        collapsedDefault: false,
+        bindings: [{ type: "orca-workspace", workspaceId: "ws-active", branch: "main" }],
+        recentContext: {
+          doneSummary: "核对基线",
+          blockers: "",
+          nextStepText: "检查候选数量",
+          resources: [],
+          updatedAt: "2026-12-21T08:00:00.000Z",
+          updatedBy: "orca",
+        },
+      }),
+      { mode: "create" },
+    )) as { ok: boolean };
+    assert.equal(createdWs.ok, true);
+
+    // Fetch context to bind lastWorkspace and trigger statusBar.update
+    await rpc("context", "");
+    await new Promise((r) => setTimeout(r, 380));
+    const sbCalls = host.callsOf("statusBar.update");
+    assert.ok(sbCalls.length >= 1);
+    const lastSb = sbCalls[sbCalls.length - 1] as {
+      id: string;
+      text: string;
+      tone: string;
+      tooltip: string;
+    };
+    assert.equal(lastSb.id, "focus");
+    assert.match(lastSb.text, /检查候选数量/);
+    assert.equal(lastSb.tone, "accent");
+
+    // checkResources detects repo branch drift and missing path
+    const checked = (await rpc(
+      "checkResources",
+      "",
+      JSON.stringify([
+        { kind: "repo", target: repoDir, recordedBranch: "main" },
+        { kind: "file", target: join(root, "missing.md") },
+        { kind: "url", target: "obsidian://open?vault=Paper" },
+      ]),
+    )) as {
+      exists: boolean;
+      branch?: string;
+      branchChanged?: boolean;
+      canOpen: boolean;
+    }[];
+    assert.equal(checked[0].exists, true);
+    assert.equal(checked[0].branch, "exp-022");
+    assert.equal(checked[0].branchChanged, true);
+    assert.equal(checked[1].exists, false);
+    assert.equal(checked[1].canOpen, false);
+    assert.equal(checked[2].exists, true);
+
+    // Commands return summaries and queue takePendingCommand
+    const resumeMsg = await worker.command("quiver.resumeProject");
+    assert.equal(typeof resumeMsg, "string");
+    assert.match(String(resumeMsg), /大论文/);
+    assert.match(String(resumeMsg), /检查候选数量/);
+    assert.equal(await rpc("takePendingCommand"), "resumeProject");
+    assert.equal(await rpc("takePendingCommand"), "");
+
+    const todayMsg = await worker.command("quiver.showToday");
+    assert.match(String(todayMsg), /Quiver 今日/);
+    assert.equal(await rpc("takePendingCommand"), "showToday");
   } finally {
     await worker.deactivate();
     await rm(root, { recursive: true, force: true });

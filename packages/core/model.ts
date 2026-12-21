@@ -29,6 +29,40 @@ export const TaskSort = z.enum(["default", "due", "priority", "updated"]);
 export type CalendarViewMode = z.infer<typeof CalendarView>;
 export type TaskSortMode = z.infer<typeof TaskSort>;
 
+export const ResourceKind = z.enum([
+  "folder",
+  "repo",
+  "note",
+  "file",
+  "url",
+  "orca-workspace",
+]);
+export type ResourceKindType = z.infer<typeof ResourceKind>;
+
+export const ResourceRef = z
+  .object({
+    id: str.min(1),
+    label: str.min(1),
+    kind: ResourceKind,
+    target: str.min(1),
+    branch: str.optional(),
+  })
+  .passthrough();
+export type ResourceRefData = z.infer<typeof ResourceRef>;
+
+export const RecentContext = z
+  .object({
+    doneSummary: str.default(""),
+    blockers: str.default(""),
+    nextStepTaskId: id("item").nullable().optional(),
+    nextStepText: str.default(""),
+    resources: z.array(ResourceRef).default([]),
+    updatedAt: time.optional(),
+    updatedBy: str.optional(),
+  })
+  .passthrough();
+export type RecentContextData = z.infer<typeof RecentContext>;
+
 export const Meta = z
   .object({
     ...base,
@@ -83,6 +117,9 @@ export const Workspace = z
     domainId: str.optional(),
     goal: str.optional(),
     pinned: bool.optional(),
+    paused: bool.optional(),
+    codePrefix: str.optional(),
+    recentContext: RecentContext.optional(),
     archivedAt: time.nullable().optional(),
     collapsedDefault: bool.default(false),
     bindings: z
@@ -111,6 +148,7 @@ export const Item = z
   .object({
     ...entity,
     id: id("item"),
+    shortCode: str.optional(),
     title: str.min(1),
     notes: str.default(""),
     status: z
@@ -170,6 +208,20 @@ export const capture = (title: string, workspaceId: string | null = null) =>
 
 export const space = (name: string) =>
   Workspace.parse({ id: "ws_" + ulid(), name });
+
+export const resourceRef = (
+  kind: ResourceKindType,
+  label: string,
+  target: string,
+  branch?: string,
+): ResourceRefData =>
+  ResourceRef.parse({
+    id: "res_" + ulid(),
+    kind,
+    label: label.trim(),
+    target: target.trim(),
+    ...(branch?.trim() ? { branch: branch.trim() } : {}),
+  });
 
 const priorityRank: Record<Task["priority"], number> = {
   urgent: 0,
