@@ -3,16 +3,16 @@
   "manifestVersion": 2,
   "id": "quiver-todo",
   "name": "Quiver Todo",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "license": "MIT",
-  "description": "Local-first personal task and project sidebar for Orca and desktop — multi-workspace project bindings, inbox triage, local calendar deadlines, cooldown filter and cross-process safe sync.",
+  "description": "Local-first personal task and project sidebar for Orca and desktop — resume last work context, multi-workspace bindings, readable task codes, local calendar deadlines, inbox triage and cross-process safe sync.",
   "author": {
     "name": "Shienaz"
   },
   "repository": "https://github.com/Shienaz/Quiver-ToDoList",
   "homepage": "https://github.com/Shienaz/Quiver-ToDoList#readme",
   "engines": {
-    "orca": ">=1.4.259"
+    "orca": ">=1.4.274"
   },
   "execution": "trusted-worker",
   "pluginApi": 1,
@@ -58,8 +58,51 @@
       {
         "id": "quiver-todo",
         "title": "Quiver",
-        "icon": "blocks",
+        "icon": {
+          "path": "M3 12l5 5L21 4M9 20l12-12",
+          "viewBox": "0 0 24 24",
+          "mode": "stroke"
+        },
         "entry": "panel/index.html"
+      }
+    ],
+    "commands": [
+      {
+        "id": "quiver.toggleSidebar",
+        "title": "Quiver: Toggle Sidebar",
+        "action": "sidebar.right.toggle"
+      },
+      {
+        "id": "quiver.quickAdd",
+        "title": "Quiver: Quick Add Task"
+      },
+      {
+        "id": "quiver.showToday",
+        "title": "Quiver: Show Today"
+      },
+      {
+        "id": "quiver.resumeProject",
+        "title": "Quiver: Resume Current Project"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "quiver.toggleSidebar",
+        "key": "Mod+Alt+Q"
+      },
+      {
+        "command": "quiver.quickAdd",
+        "key": "Mod+Alt+N"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "focus",
+        "text": "Quiver",
+        "icon": "check",
+        "tone": "neutral",
+        "tooltip": "Quiver Todo — 点击开关侧栏",
+        "command": "quiver.toggleSidebar"
       }
     ]
   },
