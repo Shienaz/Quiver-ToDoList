@@ -80,15 +80,47 @@ export function jumpTarget(
   if (valid.size === 1) return [...valid][0];
 }
 
+export function isSafeUrl(raw: string): boolean {
+  const t = raw.trim();
+  if (!t || /[\r\n\0]/.test(t)) return false;
+  try {
+    const u = new URL(t);
+    if (u.protocol === "http:" || u.protocol === "https:") {
+      return Boolean(u.hostname);
+    }
+    if (u.protocol === "mailto:") {
+      return Boolean(u.pathname.trim());
+    }
+    if (u.protocol === "obsidian:") {
+      return Boolean(u.hostname || u.pathname.replace(/^\/+/, ""));
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function normalizeResourceKey(
+  target: string,
+  kind: ResourceKindType,
+): string {
+  const trimmed = target.trim();
+  if (kind === "url") return trimmed;
+  const normalized = trimmed.replace(/\\/g, "/").replace(/\/+$/, "");
+  return normalized || (trimmed.startsWith("/") || trimmed.startsWith("\\") ? "/" : "");
+}
+
 export function normalizeCodePrefix(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
-  const ascii = trimmed
+  const compact = trimmed.replace(/[\s\-_/\\:：]+/g, "");
+  if (!compact) return "";
+  const ascii = compact
     .toUpperCase()
     .replace(/[^A-Z0-9]/g, "")
     .slice(0, 8);
-  if (ascii.length >= 2) return ascii;
-  return trimmed.replace(/[\s\-_/\\:：]+/g, "").slice(0, 4);
+  if (ascii.length >= 2 || ascii.length === compact.length) return ascii;
+  return compact.slice(0, 4);
 }
 
 export function projectCodePrefix(w?: Space | null): string {
@@ -212,7 +244,7 @@ export function projectResources(w: Space): ProjectResourceEntry[] {
   const out: ProjectResourceEntry[] = [];
   const seen = new Set<string>();
   const push = (entry: ProjectResourceEntry) => {
-    const key = entry.target.trim().replace(/[\\/]+$/, "");
+    const key = normalizeResourceKey(entry.target, entry.kind);
     if (seen.has(key)) return;
     seen.add(key);
     out.push(entry);
@@ -275,6 +307,16 @@ export function normalizeRecentContext(
 
 function truncateText(s: string, max: number): string {
   const clean = s.replace(/\s+/g, " ").trim();
+  if (clean.length <= max) return clean;
+  return clean.slice(0, Math.max(1, max - 1)) + "…";
+}
+
+function truncateMultiline(s: string, max: number): string {
+  const clean = s
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+/g, " ").trim())
+    .filter(Boolean)
+    .join("\n");
   if (clean.length <= max) return clean;
   return clean.slice(0, Math.max(1, max - 1)) + "…";
 }
@@ -392,7 +434,7 @@ export function summarizeStatusBar(
 
   return {
     text: truncateText(text, 60),
-    tooltip: truncateText(tipParts.join("\n"), 240),
+    tooltip: truncateMultiline(tipParts.join("\n"), 240),
     tone,
     todayCount,
     overdueCount,
@@ -400,6 +442,50 @@ export function summarizeStatusBar(
     activeProjectName: activeProject?.name,
     activeNextStep,
   };
+}
+
+function mergeResources(
+  baseList: ResourceRefData[],
+  latestList: ResourceRefData[],
+  draftList: ResourceRefData[],
+): ResourceRefData[] {
+  const same = (a: unknown, b: unknown) =>
+    JSON.stringify(a) === JSON.stringify(b);
+  const baseMap = new Map(baseList.map((r) => [r.id, r]));
+  const draftMap = new Map(draftList.map((r) => [r.id, r]));
+  const out: ResourceRefData[] = [];
+  const seen = new Set<string>();
+
+  for (const latestItem of latestList) {
+    const baseItem = baseMap.get(latestItem.id);
+    const draftItem = draftMap.get(latestItem.id);
+    if (!baseItem) {
+      // Added remotely: keep remote item (prefer draft only if same id was edited)
+      out.push(structuredClone(draftItem ?? latestItem));
+      seen.add(latestItem.id);
+    } else if (!draftItem) {
+      // Removed locally: omit unless remote modified it? Local explicit delete removes it.
+      continue;
+    } else if (!same(baseItem, draftItem)) {
+      // Modified locally
+      out.push(structuredClone(draftItem));
+      seen.add(latestItem.id);
+    } else {
+      // Unchanged locally: preserve latest remote state
+      out.push(structuredClone(latestItem));
+      seen.add(latestItem.id);
+    }
+  }
+  for (const draftItem of draftList) {
+    if (seen.has(draftItem.id)) continue;
+    const baseItem = baseMap.get(draftItem.id);
+    if (!baseItem || !same(baseItem, draftItem)) {
+      // Added locally (or modified locally after remote deleted it)
+      out.push(structuredClone(draftItem));
+      seen.add(draftItem.id);
+    }
+  }
+  return out;
 }
 
 export function applySpaceDraftToLatest(
@@ -431,41 +517,38 @@ export function applySpaceDraftToLatest(
     const bRc = base.recentContext;
     const lRc = latest.recentContext;
     const dRc = draft.recentContext;
-    if (!dRc) {
-      merged.recentContext = undefined;
-    } else {
-      const nextRc: RecentContextData = {
-        doneSummary: !same(bRc?.doneSummary ?? "", dRc.doneSummary)
-          ? dRc.doneSummary
-          : (lRc?.doneSummary ?? ""),
-        blockers: !same(bRc?.blockers ?? "", dRc.blockers)
-          ? dRc.blockers
-          : (lRc?.blockers ?? ""),
-        nextStepTaskId: !same(
-          bRc?.nextStepTaskId ?? null,
-          dRc.nextStepTaskId ?? null,
-        )
-          ? (dRc.nextStepTaskId ?? null)
-          : (lRc?.nextStepTaskId ?? null),
-        nextStepText: !same(bRc?.nextStepText ?? "", dRc.nextStepText)
-          ? dRc.nextStepText
-          : (lRc?.nextStepText ?? ""),
-        resources: !same(bRc?.resources ?? [], dRc.resources)
-          ? structuredClone(dRc.resources)
-          : structuredClone(lRc?.resources ?? []),
-        ...(dRc.updatedAt
-          ? { updatedAt: dRc.updatedAt }
-          : lRc?.updatedAt
-            ? { updatedAt: lRc.updatedAt }
-            : {}),
-        ...(dRc.updatedBy
-          ? { updatedBy: dRc.updatedBy }
-          : lRc?.updatedBy
-            ? { updatedBy: lRc.updatedBy }
-            : {}),
-      };
-      merged.recentContext = normalizeRecentContext(nextRc);
-    }
+    const bNext = [bRc?.nextStepTaskId ?? null, bRc?.nextStepText ?? ""];
+    const dNext = [dRc?.nextStepTaskId ?? null, dRc?.nextStepText ?? ""];
+    const lNext = [lRc?.nextStepTaskId ?? null, lRc?.nextStepText ?? ""];
+    const [nextStepTaskId, nextStepText] = !same(bNext, dNext)
+      ? (dNext as [string | null, string])
+      : (lNext as [string | null, string]);
+    const nextRc: RecentContextData = {
+      doneSummary: !same(bRc?.doneSummary ?? "", dRc?.doneSummary ?? "")
+        ? (dRc?.doneSummary ?? "")
+        : (lRc?.doneSummary ?? ""),
+      blockers: !same(bRc?.blockers ?? "", dRc?.blockers ?? "")
+        ? (dRc?.blockers ?? "")
+        : (lRc?.blockers ?? ""),
+      nextStepTaskId,
+      nextStepText,
+      resources: mergeResources(
+        bRc?.resources ?? [],
+        lRc?.resources ?? [],
+        dRc?.resources ?? [],
+      ),
+      ...(dRc?.updatedAt
+        ? { updatedAt: dRc.updatedAt }
+        : lRc?.updatedAt
+          ? { updatedAt: lRc.updatedAt }
+          : {}),
+      ...(dRc?.updatedBy
+        ? { updatedBy: dRc.updatedBy }
+        : lRc?.updatedBy
+          ? { updatedBy: lRc.updatedBy }
+          : {}),
+    };
+    merged.recentContext = normalizeRecentContext(nextRc);
   }
   return merged;
 }

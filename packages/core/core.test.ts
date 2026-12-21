@@ -42,6 +42,7 @@ import {
   Store,
   StoreWriteError,
   touch,
+  type Space,
 } from "./index";
 
 test("queries, sorting, schema compatibility and lossless Markdown", () => {
@@ -1072,4 +1073,131 @@ test("0.2.2: Node local resource checks detect git branch drift, worktrees, miss
   );
   assert.equal(openMissing.ok, false);
   assert.equal(launched.length, 1);
+
+  // Relative paths are rejected instead of resolving against process CWD
+  const relCheck = await checkLocalResource({
+    kind: "file",
+    target: "relative-note.md",
+  });
+  assert.equal(relCheck.exists, false);
+  assert.match(relCheck.reason ?? "", /绝对路径/);
+  const relOpen = await openLocalResource(
+    { kind: "file", target: "-weird-flag" },
+    fakeLauncher,
+  );
+  assert.equal(relOpen.ok, false);
+  assert.equal(launched.length, 1);
+
+  // Deeply nested files (>5 levels) and SHA-256 detached HEAD (64 hex chars) resolve cleanly
+  const deepDir = join(repo, "a", "b", "c", "d", "e", "f", "g");
+  await mkdir(deepDir, { recursive: true });
+  const deepFile = join(deepDir, "deep.md");
+  await writeFile(deepFile, "deep");
+  assert.equal(await readGitBranch(deepFile), "exp-budget");
+
+  const sha256Repo = join(root, "sha256-repo");
+  await mkdir(join(sha256Repo, ".git"), { recursive: true });
+  await writeFile(
+    join(sha256Repo, ".git", "HEAD"),
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n",
+  );
+  assert.equal(await readGitBranch(sha256Repo), "HEAD@0123456");
+
+  // Strict URL validation rejects empty hosts/whitespace/control chars
+  for (const invalid of [
+    "https://",
+    "http://",
+    "mailto:",
+    "obsidian://",
+    "https://example.com bad",
+  ]) {
+    const r = await checkLocalResource({ kind: "url", target: invalid });
+    assert.equal(r.exists, false, invalid);
+  }
+});
+
+test("0.2.2 review fixes: 3-way recentContext clear/nextStep/resources merge, multiline tooltip and single-char prefix", () => {
+  assert.equal(projectCodePrefix({ ...space("A"), codePrefix: "a" }), "A");
+  assert.equal(projectCodePrefix({ ...space("中文"), codePrefix: "---" }), "PRJ");
+
+  const baseWs: Space = {
+    ...space("大论文"),
+    recentContext: {
+      doneSummary: "",
+      blockers: "",
+      nextStepTaskId: null,
+      nextStepText: "旧下一步",
+      resources: [],
+    },
+  };
+  const rRemote = resourceRef("note", "远端笔记", "/remote/note.md");
+  const rLocal = resourceRef("folder", "本地目录", "/local/dir");
+
+  // Local clears nextStepText -> draft.recentContext becomes undefined; remote concurrently added doneSummary & resource.
+  const latestRemote: Space = {
+    ...baseWs,
+    revision: 2,
+    recentContext: {
+      doneSummary: "远端已完成",
+      blockers: "",
+      nextStepTaskId: null,
+      nextStepText: "旧下一步",
+      resources: [rRemote],
+    },
+  };
+  const draftCleared: Space = { ...baseWs, recentContext: undefined };
+  const mergedClear = applySpaceDraftToLatest(baseWs, latestRemote, draftCleared);
+  assert.equal(mergedClear.recentContext?.doneSummary, "远端已完成");
+  assert.equal(mergedClear.recentContext?.nextStepText, "");
+  assert.equal(mergedClear.recentContext?.resources.length, 1);
+  assert.equal(mergedClear.recentContext?.resources[0].id, rRemote.id);
+
+  // Concurrent nextStepTaskId (remote) vs nextStepText (local) resolves cleanly without keeping both
+  const task1 = capture("任务1", baseWs.id);
+  const emptyBase: Space = { ...baseWs, recentContext: undefined };
+  const remoteTaskNext: Space = {
+    ...emptyBase,
+    revision: 2,
+    recentContext: {
+      doneSummary: "",
+      blockers: "",
+      nextStepTaskId: task1.id,
+      nextStepText: "",
+      resources: [rRemote],
+    },
+  };
+  const localTextNext: Space = {
+    ...emptyBase,
+    recentContext: {
+      doneSummary: "",
+      blockers: "",
+      nextStepTaskId: null,
+      nextStepText: "手写下一步",
+      resources: [rLocal],
+    },
+  };
+  const mergedNext = applySpaceDraftToLatest(
+    emptyBase,
+    remoteTaskNext,
+    localTextNext,
+  );
+  assert.equal(mergedNext.recentContext?.nextStepTaskId, null);
+  assert.equal(mergedNext.recentContext?.nextStepText, "手写下一步");
+  // Both remote & local newly added resources are preserved!
+  assert.equal(mergedNext.recentContext?.resources.length, 2);
+
+  // Status bar tooltip preserves multiline newlines
+  const snap = {
+    meta: Meta.parse({}),
+    workspaces: [
+      {
+        ...latestRemote,
+        bindings: [{ type: "orca-workspace" as const, workspaceId: "orca-1" }],
+      },
+    ],
+    items: [task1],
+  };
+  const sb = summarizeStatusBar(snap, "orca-1", "2026-12-21");
+  assert.ok(sb.tooltip.includes("\n"), "tooltip should keep line breaks");
+  assert.match(sb.tooltip, /项目：大论文\n/);
 });

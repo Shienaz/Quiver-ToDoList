@@ -31,13 +31,13 @@ export function toResourceCheckInput(
 }
 
 export function formatContextDate(iso?: string): string {
-  if (!iso) return "";
+  if (!iso || Number.isNaN(Date.parse(iso))) return "";
   const day = localDay(iso);
   const today = localDay();
   if (day === today) return "今天";
   const d = new Date(today + "T12:00:00");
   d.setDate(d.getDate() - 1);
-  if (day === localDay(d.toISOString())) return "昨天";
+  if (day === localDay(d)) return "昨天";
   const [, m, dd] = day.split("-");
   const thisYear = today.slice(0, 4);
   if (day.startsWith(thisYear)) return `${Number(m)}月${Number(dd)}日`;

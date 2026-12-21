@@ -40,6 +40,7 @@ function canonicalRoot(root: string): string {
 
 export {
   expandHome,
+  normalizeLocalPath,
   isSafeUrl,
   readGitBranch,
   checkLocalResource,
@@ -264,7 +265,7 @@ export class NodeFsAdapter implements StorageAdapter {
     );
     return () => {
       clearTimeout(timer);
-      void watcher.close();
+      return watcher.close();
     };
   }
 }

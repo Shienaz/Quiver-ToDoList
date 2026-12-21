@@ -262,9 +262,55 @@ test("0.2.2: worker checks local resources, updates status bar with active next 
 
     const todayMsg = await worker.command("quiver.showToday");
     assert.match(String(todayMsg), /Quiver 今日/);
-    assert.equal(await rpc("takePendingCommand"), "showToday");
+    // Simulate a live open panel acking the broadcasted command id -> takePendingCommand won't replay it
+    const lastPost = worker.posts
+      .filter((p) => p.event === "quiver.command")
+      .at(-1);
+    const postedId = (lastPost?.payload as { id?: number } | undefined)?.id;
+    assert.equal(typeof postedId, "number");
+    await rpc("ackCommand", String(postedId));
+    assert.equal(await rpc("takePendingCommand"), "");
+
+    // External disk edit refreshes statusBar passively even when panel never called watch()
+    const itemId = "item_01J00000000000000000000099";
+    await mkdir(join(root, "items"), { recursive: true });
+    await writeFile(
+      join(root, "items", itemId + ".json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        revision: 1,
+        updatedAt: "2026-12-21T08:05:00.000Z",
+        createdAt: "2026-12-21T08:05:00.000Z",
+        lastModifiedBy: "desktop",
+        deletedAt: null,
+        sortOrder: 0,
+        id: itemId,
+        title: "桌面端逾期任务",
+        notes: "",
+        status: "todo",
+        priority: "high",
+        workspaceId: wsId,
+        dueAt: "2020-01-01",
+        remindAt: null,
+        tags: [],
+        energyLevel: "medium",
+        cooldownFriendly: false,
+        estimatedMinutes: null,
+        links: [],
+        subtasks: [],
+        completedAt: null,
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 750));
+    const sbAfterDisk = host.callsOf("statusBar.update").at(-1) as {
+      text: string;
+      tone: string;
+    };
+    assert.equal(sbAfterDisk.tone, "danger");
+    assert.match(sbAfterDisk.text, /逾期 1/);
   } finally {
     await worker.deactivate();
+    assert.equal(typeof main.deactivate, "function");
     await rm(root, { recursive: true, force: true });
   }
 });

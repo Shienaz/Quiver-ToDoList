@@ -288,6 +288,7 @@ try {
     const missingText = await page.locator("dialog").innerText();
     assert.match(missingText, /资源路径已失效/);
     assert.match(missingText, /候选替换结果核对/); // saved summary stays visible
+    assert.match(missingText, /PAPER-1 检查两组实验的候选数量/); // linked next-step task also visible!
     await btn("重新绑定路径", "dialog").click();
     await page.fill(
       'dialog input[aria-label*="本地路径或链接"]',
@@ -359,12 +360,35 @@ try {
     );
     await btn("暂停", ".project-detail").click();
     await page.waitForSelector(".project-detail .paused-tag");
+    // Adding an invalid URL resource is rejected immediately on save
+    await btn("＋ 添加资料", ".project-detail").click();
+    await page.waitForSelector("dialog");
+    await page.selectOption('dialog select[title="资源类型"]', "url");
+    await page.fill('dialog input[aria-label="显示名称"]', "坏链接");
+    await page.fill('dialog input[aria-label*="本地路径或链接"]', "javascript:alert(1)");
+    await page.click("dialog .primary");
+    await page.waitForFunction(() =>
+      document.querySelector("dialog aside")?.textContent?.includes("仅支持"),
+    );
+    await btn("取消", "dialog").click();
+    await page.waitForSelector("dialog", { state: "hidden" });
     await btn("← 返回", ".project-detail").click();
     await page.selectOption(".scope select", "");
+    // Reorder respects paused bucket: under "全部领域", 塞尔达 is the only paused project -> moving up hits boundary
+    // Wait for the undo toast to clear before clicking the bottom emptyToggle button
+    await page.waitForSelector("output", { state: "hidden", timeout: 6500 });
+    const emptyBtn = page.locator("button.emptyToggle");
+    if (await emptyBtn.count()) await emptyBtn.click();
+    await btn("查看项目 塞尔达").click();
+    await btn("上移", ".project-detail").click();
+    await page.waitForFunction(() =>
+      document.querySelector("output")?.textContent?.includes("已在边界"),
+    );
+    await btn("← 返回", ".project-detail").click();
 
-    // 9. Verify Orca worker command dispatch drives panel views cleanly
+    // 9. Verify Orca worker command dispatch drives panel views cleanly and does not clobber open modals
     await page.evaluate(() =>
-      window["quiver.command"]({ action: "showToday" }),
+      window["quiver.command"]({ id: 1, action: "showToday" }),
     );
     assert.equal(
       await page
@@ -372,8 +396,67 @@ try {
         .getAttribute("aria-pressed"),
       "true",
     );
+    await page.click("#add-task");
+    await page.waitForSelector("dialog");
+    await page.evaluate(() =>
+      window["quiver.command"]({ id: 2, action: "resumeProject" }),
+    );
+    // Modal stays open (unsaved draft preserved!)
+    assert.equal(await page.locator("dialog[open]").count(), 1);
+    await btn("取消", "dialog").click();
 
     await page.close();
+  }
+
+  // 10. Cold-start command queued via takePendingCommand before initial refresh() is NOT dropped!
+  {
+    const coldPage = await browser.newPage({
+      viewport: { width: 370, height: 700 },
+    });
+    coldPage.setDefaultTimeout(4000);
+    coldPage.on("pageerror", (e) => errors.push(e.message));
+    let pendingCmd = "showToday";
+    await coldPage.exposeFunction("rpc", async ({ op, path, value, expect }) => {
+      if (op === "watch") {
+        // Delay watch slightly so takePendingCommand resolves BEFORE initial refresh()
+        await new Promise((r) => setTimeout(r, 80));
+        return null;
+      }
+      if (op === "takePendingCommand") {
+        const out = pendingCmd;
+        pendingCmd = "";
+        return out;
+      }
+      if (op === "ackCommand") return null;
+      if (op === "context") return { spaces, active };
+      if (op === "recall") return memory.get(path ?? "") ?? "";
+      if (op === "remember") return null;
+      if (op === "checkResources") {
+        return Promise.all(JSON.parse(value ?? "[]").map(checkLocalResource));
+      }
+      if (op === "readAll") return fs.readAll();
+      return fs[op](path, value, expect);
+    });
+    await coldPage.addInitScript(() => {
+      window.orca = {
+        on: () => {},
+        plugin: {
+          on: () => ({ dispose() {} }),
+          request: (_, v) => window.rpc(v),
+        },
+      };
+    });
+    await coldPage.goto(
+      pathToFileURL(resolve("apps/orca-plugin/panel/index.html")).href,
+    );
+    await coldPage.waitForSelector("#add-task:enabled");
+    await coldPage.waitForFunction(
+      () =>
+        document
+          .querySelector('nav button[aria-pressed="true"]')
+          ?.textContent?.trim() === "今日",
+    );
+    await coldPage.close();
   }
 
   assert.deepEqual(errors, []);

@@ -84,6 +84,26 @@ const CONTEXT_TTL_MS = 1500;
 const NOTIFY_DEBOUNCE_MS = 180;
 const STATUS_BAR_DEBOUNCE_MS = 280;
 const PENDING_COMMAND_TTL_MS = 10000;
+const MIDNIGHT_CHECK_MS = 60000;
+
+function localToday(): string {
+  const d = new Date();
+  return (
+    d.getFullYear() +
+    "-" +
+    String(d.getMonth() + 1).padStart(2, "0") +
+    "-" +
+    String(d.getDate()).padStart(2, "0")
+  );
+}
+
+let activeDispose: (() => Promise<void>) | undefined;
+
+export async function deactivate() {
+  const fn = activeDispose;
+  activeDispose = undefined;
+  await fn?.();
+}
 
 function parseSnapshotFromBundle(bundle: {
   meta: string | null;
@@ -120,18 +140,26 @@ function parseSnapshotFromBundle(bundle: {
 }
 
 export default function activate(orca: OrcaWorkerApi) {
-  let adapter: NodeFsAdapter | undefined, stop: (() => void) | undefined;
+  if (activeDispose) void activeDispose();
+  let adapter: NodeFsAdapter | undefined,
+    stop: (() => void | Promise<void>) | undefined;
+  let watchPromise: Promise<void> | undefined;
   let cachedRoot: string | undefined;
   let rootPromise: Promise<string> | undefined;
   const memCache = new Map<string, string>();
   let lastWorkspace: string | undefined;
   let notifyTimer: ReturnType<typeof setTimeout> | undefined;
   let statusBarTimer: ReturnType<typeof setTimeout> | undefined;
+  let midnightTimer: ReturnType<typeof setInterval> | undefined;
   let lastStatusBarJson = "";
+  let lastStatusDay = localToday();
+  let cachedSnapshot: Data | undefined;
+  let snapshotDirty = true;
   let disposed = false;
   let cachedContext: { data: HostContextPayload; at: number } | undefined;
   let contextInFlight: Promise<HostContextPayload> | undefined;
-  let pendingCommand: { action: string; at: number } | undefined;
+  let commandSeq = 0;
+  let pendingCommand: { id: number; action: string; at: number } | undefined;
 
   const getRoot = async (): Promise<string> => {
     if (cachedRoot !== undefined) return cachedRoot;
@@ -155,12 +183,22 @@ export default function activate(orca: OrcaWorkerApi) {
     cachedContext = undefined;
   };
 
+  const invalidateSnapshot = () => {
+    snapshotDirty = true;
+  };
+
   const computeStatusSummary = async () => {
-    const fs = await getAdapter();
-    const bundle = await fs.readAll();
-    const data = parseSnapshotFromBundle(bundle);
+    let data = cachedSnapshot;
+    if (!data || snapshotDirty) {
+      const fs = await getAdapter();
+      const bundle = await fs.readAll();
+      data = parseSnapshotFromBundle(bundle);
+      cachedSnapshot = data;
+      snapshotDirty = false;
+    }
     const activeId = lastWorkspace ?? cachedContext?.data.active ?? undefined;
-    return summarizeStatusBar(data, activeId);
+    lastStatusDay = localToday();
+    return summarizeStatusBar(data, activeId, lastStatusDay);
   };
 
   const refreshStatusBarNow = async () => {
@@ -194,13 +232,32 @@ export default function activate(orca: OrcaWorkerApi) {
     }, delay);
   };
 
-  const scheduleChanged = () => {
+  const scheduleChanged = (fromDisk = true) => {
+    if (disposed) return;
+    if (fromDisk) invalidateSnapshot();
     if (notifyTimer) clearTimeout(notifyTimer);
     notifyTimer = setTimeout(() => {
       notifyTimer = undefined;
-      orca.panels.post("quiver.changed", null);
+      if (!disposed) orca.panels.post("quiver.changed", null);
     }, NOTIFY_DEBOUNCE_MS);
     scheduleStatusBar();
+  };
+
+  const ensureWatch = async () => {
+    if (disposed || stop) return;
+    watchPromise ??= (async () => {
+      const fs = await getAdapter();
+      if (disposed || stop) return;
+      const closer = await fs.watch(() => scheduleChanged(true));
+      if (disposed) {
+        await closer();
+      } else {
+        stop = closer;
+      }
+    })().finally(() => {
+      watchPromise = undefined;
+    });
+    return watchPromise;
   };
 
   const fetchContextOnce = async (): Promise<HostContextPayload> => {
@@ -211,7 +268,7 @@ export default function activate(orca: OrcaWorkerApi) {
     ]);
     const projectMap = new Map(projects.map((p) => [p.id, p.name]));
     const active = current?.workspaceId ?? "";
-    if (active) lastWorkspace = active;
+    lastWorkspace = active || undefined;
     return {
       spaces: workspaces.map((w) => ({
         id: w.id,
@@ -253,15 +310,19 @@ export default function activate(orca: OrcaWorkerApi) {
     return contextInFlight;
   };
 
+  const shortcutHint =
+    process.platform === "darwin" ? "Option+Cmd+Q" : "Ctrl+Alt+Q";
+
   const dispatchCommand = async (action: string): Promise<string> => {
-    pendingCommand = { action, at: Date.now() };
-    orca.panels.post("quiver.command", { action });
+    const id = ++commandSeq;
+    pendingCommand = { id, action, at: Date.now() };
+    orca.panels.post("quiver.command", { id, action });
     const summary = await computeStatusSummary().catch(() => null);
     scheduleStatusBar(50);
     if (action === "quickAdd") {
       return summary
-        ? `Quiver 快速添加 · 当前待办 ${summary.openCount} 项（如侧栏未打开，请按 Ctrl+Alt+Q 或点击右下角 Quiver 状态栏）`
-        : "Quiver 快速添加（请按 Ctrl+Alt+Q 打开侧栏）";
+        ? `Quiver 快速添加 · 当前待办 ${summary.openCount} 项（如侧栏未打开，请按 ${shortcutHint} 或点击右下角 Quiver 状态栏）`
+        : `Quiver 快速添加（请按 ${shortcutHint} 打开侧栏）`;
     }
     if (action === "showToday") {
       return summary
@@ -281,19 +342,20 @@ export default function activate(orca: OrcaWorkerApi) {
 
   const subscriptions = [
     orca.events.on("workspace.changed", ({ context }) => {
-      if (lastWorkspace !== context?.workspaceId) {
-        lastWorkspace = context?.workspaceId;
+      const nextId = context?.workspaceId || undefined;
+      if (lastWorkspace !== nextId) {
+        lastWorkspace = nextId;
         invalidateContext();
-        scheduleChanged();
+        scheduleChanged(false);
       }
     }),
     orca.events.on("workspace.created", () => {
       invalidateContext();
-      scheduleChanged();
+      scheduleChanged(false);
     }),
     orca.events.on("workspace.removed", () => {
       invalidateContext();
-      scheduleChanged();
+      scheduleChanged(false);
     }),
     orca.commands.register("quiver.quickAdd", () =>
       dispatchCommand("quickAdd"),
@@ -306,138 +368,193 @@ export default function activate(orca: OrcaWorkerApi) {
     ),
   ];
 
-  // Initial passive status bar refresh when the host supports statusBar.update.
-  scheduleStatusBar(400);
+  // Initial passive status bar refresh, disk watch, and midnight date check.
+  if (orca.host.has("statusBar.update")) {
+    scheduleStatusBar(400);
+    void ensureWatch().catch(() => {});
+    midnightTimer = setInterval(() => {
+      if (disposed) return;
+      const day = localToday();
+      if (day !== lastStatusDay) {
+        lastStatusDay = day;
+        scheduleStatusBar(50);
+      }
+    }, MIDNIGHT_CHECK_MS);
+    midnightTimer.unref?.();
+  }
 
-  orca.panels.handle("quiver.rpc", async (input) => {
-    const {
-      op,
-      path = "",
-      value = "",
-      expect,
-    } = input as {
-      op: string;
-      path?: string;
-      value?: string;
-      expect?: unknown;
-    };
-    const root = await getRoot();
-    if (op === "settings") return { root };
-    if (op === "configure") {
-      const next = new NodeFsAdapter(path);
-      await next.list("items");
-      await orca.storage.set("root", path);
-      cachedRoot = path;
-      memCache.clear();
-      stop?.();
-      stop = undefined;
-      adapter = next;
-      lastStatusBarJson = "";
-      scheduleStatusBar(50);
-      return null;
-    }
-    if (op === "takePendingCommand") {
-      if (
-        pendingCommand &&
-        Date.now() - pendingCommand.at < PENDING_COMMAND_TTL_MS
-      ) {
-        const action = pendingCommand.action;
+  subscriptions.push(
+    orca.panels.handle("quiver.rpc", async (input) => {
+      const {
+        op,
+        path = "",
+        value = "",
+        expect,
+      } = input as {
+        op: string;
+        path?: string;
+        value?: string;
+        expect?: unknown;
+      };
+      const root = await getRoot();
+      if (op === "settings") return { root };
+      if (op === "configure") {
+        const trimmedPath = path.trim();
+        const next = new NodeFsAdapter(trimmedPath);
+        await next.list("items");
+        await orca.storage.set("root", trimmedPath);
+        cachedRoot = trimmedPath;
+        memCache.clear();
+        const prevStop = stop;
+        stop = undefined;
+        watchPromise = undefined;
+        await prevStop?.();
+        adapter = next;
+        cachedSnapshot = undefined;
+        snapshotDirty = true;
+        lastStatusBarJson = "";
+        if (orca.host.has("statusBar.update")) {
+          void ensureWatch().catch(() => {});
+        }
+        scheduleStatusBar(50);
+        return null;
+      }
+      if (op === "ackCommand") {
+        if (pendingCommand && String(pendingCommand.id) === path) {
+          pendingCommand = undefined;
+        }
+        return null;
+      }
+      if (op === "takePendingCommand") {
+        if (
+          pendingCommand &&
+          Date.now() - pendingCommand.at < PENDING_COMMAND_TTL_MS
+        ) {
+          const action = pendingCommand.action;
+          pendingCommand = undefined;
+          return action;
+        }
         pendingCommand = undefined;
-        return action;
+        return "";
       }
-      pendingCommand = undefined;
-      return "";
-    }
-    const memoryKey = (id: string) =>
-      "project-" +
-      createHash("sha256")
-        .update(JSON.stringify([root, id]))
-        .digest("hex");
-    if (op === "remember") {
-      const key = memoryKey(path);
-      memCache.set(key, value);
-      await orca.storage.set(key, value);
-      return null;
-    }
-    if (op === "recall") {
-      const key = memoryKey(path);
-      if (memCache.has(key)) return memCache.get(key)!;
-      const val = String((await orca.storage.get(key)) ?? "");
-      memCache.set(key, val);
-      return val;
-    }
-    if (op === "context") {
-      const data = await getContext();
-      scheduleStatusBar();
-      return data;
-    }
-    if (op === "open") {
-      invalidateContext();
-      lastWorkspace = path;
-      const res = await orca.host.call("workspace.open", { workspaceId: path });
-      scheduleStatusBar();
-      return res;
-    }
-    if (op === "checkResources") {
-      const parsed = JSON.parse(value);
-      if (!Array.isArray(parsed) || parsed.length > 40) {
-        throw Error("invalid resources batch");
+      const memoryKey = (id: string) =>
+        "project-" +
+        createHash("sha256")
+          .update(JSON.stringify([root, id]))
+          .digest("hex");
+      if (op === "remember") {
+        const key = memoryKey(path);
+        memCache.set(key, value);
+        await orca.storage.set(key, value);
+        return null;
       }
-      const items = parsed.map(validateResourceInput);
-      const results = await Promise.all(items.map(checkLocalResource));
-      return JSON.parse(JSON.stringify(results));
-    }
-    if (op === "openResource") {
-      const item = validateResourceInput(JSON.parse(value));
-      const res = await openLocalResource(item);
-      return JSON.parse(JSON.stringify(res));
-    }
-    const fs = (adapter ??= new NodeFsAdapter(root));
-    if (op === "watch") {
-      stop ??= await fs.watch(scheduleChanged);
-      scheduleStatusBar();
-      return null;
-    }
-    if (op === "readAll") return fs.readAll();
-    if (op === "list" && ["items", "workspaces"].includes(path))
-      return fs.list(path);
-    if (
-      !/^(meta\.json|(items|workspaces|conflicts_archive)\/[\w.-]+\.json)$/.test(
-        path,
+      if (op === "recall") {
+        const key = memoryKey(path);
+        if (memCache.has(key)) return memCache.get(key)!;
+        const val = String((await orca.storage.get(key)) ?? "");
+        memCache.set(key, val);
+        return val;
+      }
+      if (op === "context") {
+        const prevActive = lastWorkspace;
+        const data = await getContext();
+        if (
+          lastWorkspace !== prevActive ||
+          snapshotDirty ||
+          !lastStatusBarJson
+        ) {
+          scheduleStatusBar();
+        }
+        return data;
+      }
+      if (op === "open") {
+        invalidateContext();
+        lastWorkspace = path || undefined;
+        const res = await orca.host.call("workspace.open", {
+          workspaceId: path,
+        });
+        scheduleStatusBar();
+        return res;
+      }
+      if (op === "checkResources") {
+        const parsed = JSON.parse(value);
+        if (!Array.isArray(parsed) || parsed.length > 40) {
+          throw Error("invalid resources batch");
+        }
+        const items = parsed.map(validateResourceInput);
+        const results = await Promise.all(items.map(checkLocalResource));
+        return JSON.parse(JSON.stringify(results));
+      }
+      if (op === "openResource") {
+        const item = validateResourceInput(JSON.parse(value));
+        const res = await openLocalResource(item);
+        return JSON.parse(JSON.stringify(res));
+      }
+      const fs = (adapter ??= new NodeFsAdapter(root));
+      if (op === "watch") {
+        await ensureWatch();
+        scheduleStatusBar();
+        return null;
+      }
+      if (op === "readAll") {
+        const bundle = await fs.readAll();
+        if (orca.host.has("statusBar.update")) {
+          cachedSnapshot = parseSnapshotFromBundle(bundle);
+          snapshotDirty = false;
+        }
+        return bundle;
+      }
+      if (op === "list" && ["items", "workspaces"].includes(path))
+        return fs.list(path);
+      if (
+        !/^(meta\.json|(items|workspaces|conflicts_archive)\/[\w.-]+\.json)$/.test(
+          path,
+        )
       )
-    )
-      throw Error("invalid shard");
-    if (op === "read") return fs.read(path);
-    if (op === "write") {
-      JSON.parse(value);
-      await fs.write(path, value);
-      scheduleStatusBar();
-      return null;
-    }
-    if (op === "conditionalWrite") {
-      JSON.parse(value);
-      const res = await fs.conditionalWrite(
-        path,
-        value,
-        validateExpect(expect),
-      );
-      if (res.ok) scheduleStatusBar();
-      return JSON.parse(JSON.stringify(res));
-    }
-    if (op === "remove" && path.includes(".sync-conflict-")) {
-      const removed = await fs.remove(path, value);
-      if (removed) scheduleStatusBar();
-      return removed;
-    }
-    throw Error("invalid operation");
-  });
-  return {
-    dispose() {
-      disposed = true;
-      if (notifyTimer) clearTimeout(notifyTimer);
-      if (statusBarTimer) clearTimeout(statusBarTimer);
-      for (const sub of subscriptions) sub.dispose();
-      stop?.();
-    },
+        throw Error("invalid shard");
+      if (op === "read") return fs.read(path);
+      if (op === "write") {
+        JSON.parse(value);
+        await fs.write(path, value);
+        invalidateSnapshot();
+        scheduleStatusBar();
+        return null;
+      }
+      if (op === "conditionalWrite") {
+        JSON.parse(value);
+        const res = await fs.conditionalWrite(
+          path,
+          value,
+          validateExpect(expect),
+        );
+        if (res.ok) {
+          invalidateSnapshot();
+          scheduleStatusBar();
+        }
+        return JSON.parse(JSON.stringify(res));
+      }
+      if (op === "remove" && path.includes(".sync-conflict-")) {
+        const removed = await fs.remove(path, value);
+        if (removed) {
+          invalidateSnapshot();
+          scheduleStatusBar();
+        }
+        return removed;
+      }
+      throw Error("invalid operation");
+    }),
+  );
+
+  const cleanup = async () => {
+    if (disposed) return;
+    disposed = true;
+    if (notifyTimer) clearTimeout(notifyTimer);
+    if (statusBarTimer) clearTimeout(statusBarTimer);
+    if (midnightTimer) clearInterval(midnightTimer);
+    for (const sub of subscriptions) sub.dispose();
+    const prevStop = stop;
+    stop = undefined;
+    await prevStop?.();
   };
+  activeDispose = cleanup;
 }

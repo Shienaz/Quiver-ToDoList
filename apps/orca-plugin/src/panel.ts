@@ -1,10 +1,11 @@
 import { mount } from "@quiver/ui";
-import type {
-  ConditionalWriteResult,
-  HostBridge,
-  ResourceCheckInput,
-  ResourceStatus,
-  WriteExpectation,
+import {
+  isSafeUrl,
+  type ConditionalWriteResult,
+  type HostBridge,
+  type ResourceCheckInput,
+  type ResourceStatus,
+  type WriteExpectation,
 } from "@quiver/core";
 
 declare const orca: {
@@ -63,19 +64,25 @@ const OrcaHostBridge: HostBridge = {
   checkResources: (items: ResourceCheckInput[]) =>
     rpc<ResourceStatus[]>("checkResources", "", JSON.stringify(items)),
   async openResource(item: ResourceCheckInput) {
+    const target = item.target.trim();
     if (
       item.kind === "url" &&
-      /^(https?:|mailto:)/i.test(item.target.trim()) &&
+      isSafeUrl(target) &&
+      /^(https?:|mailto:)/i.test(target) &&
       orca.shell?.openExternal
     ) {
-      const res = await orca.shell.openExternal(item.target.trim());
-      return res.opened
-        ? { ok: true }
-        : {
-            ok: false,
-            message:
-              res.reason === "cancelled" ? "已取消打开链接" : "无法打开链接",
-          };
+      try {
+        const res = await orca.shell.openExternal(target);
+        return res.opened
+          ? { ok: true }
+          : {
+              ok: false,
+              message:
+                res.reason === "cancelled" ? "已取消打开链接" : "无法打开链接",
+            };
+      } catch (e) {
+        return { ok: false, message: "无法打开链接 · " + String(e) };
+      }
     }
     return rpc<{ ok: boolean; message?: string }>(
       "openResource",
@@ -85,11 +92,16 @@ const OrcaHostBridge: HostBridge = {
   },
   onCommand(fn) {
     const d = orca.plugin.on("quiver.command", (payload) => {
-      const action =
+      const obj =
         payload && typeof payload === "object"
-          ? (payload as { action?: unknown }).action
+          ? (payload as { id?: unknown; action?: unknown })
           : undefined;
-      if (typeof action === "string" && action) fn(action);
+      if (typeof obj?.action === "string" && obj.action) {
+        if (typeof obj.id === "number" || (typeof obj.id === "string" && obj.id)) {
+          void rpc("ackCommand", String(obj.id)).catch(() => {});
+        }
+        fn(obj.action);
+      }
     });
     void rpc<string>("takePendingCommand")
       .then((action) => {

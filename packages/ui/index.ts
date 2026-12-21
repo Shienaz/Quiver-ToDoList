@@ -16,12 +16,14 @@ import {
   diffTasks,
   displayShortCode,
   hasRecentContext,
+  isSafeUrl,
   assignedTo,
   bindingIds,
   builtInDomains,
   nextShortCode,
   normalizeCodePrefix,
   normalizeRecentContext,
+  normalizeResourceKey,
   projectCodePrefix,
   projectOrder,
   projectResources,
@@ -69,6 +71,9 @@ export function mount(host: HostBridge, name: string) {
     list = el("main"),
     info = el("aside"),
     dialog = el("dialog");
+  const openDialog = () => {
+    if (!dialog.open) dialog.showModal();
+  };
   const paths = {
     note: "M4 3h16v12l-6 6H4zM14 21v-6h6M8 8h8M8 12h4",
     logo: "M3 12l5 5L21 4 M9 20l12-12",
@@ -214,49 +219,67 @@ export function mount(host: HostBridge, name: string) {
     scope.add(new Option("未分类", ""));
     for (const d of domains()) scope.add(new Option(d.label, d.id));
     scope.value = w?.domainId ?? (domain === "other" ? "" : domain);
-    const base = w && store.baselineOf(w);
-    modal(
-      w ? "编辑项目" : "新建项目",
-      [title, scope, codePrefix, goal],
-      async () => {
-        const label = title.value.trim();
-        if (!label || label.length > 60)
-          throw Error("请填写 1 至 60 字的项目名称");
-        if (
-          projects().some(
-            (v) =>
-              v.id !== w?.id &&
-              v.name === label &&
-              (v.domainId ?? "") === scope.value,
-          )
+    const buildNext = (): Space => {
+      const label = title.value.trim();
+      if (!label || label.length > 60)
+        throw Error("请填写 1 至 60 字的项目名称");
+      if (
+        projects().some(
+          (v) =>
+            v.id !== w?.id &&
+            v.name === label &&
+            (v.domainId ?? "") === scope.value,
         )
-          throw Error("同一领域已有同名项目");
-        const cleanPrefix = normalizeCodePrefix(codePrefix.value);
-        const next = {
-          ...(w ?? space(label)),
-          name: label,
-          domainId: scope.value || undefined,
-          codePrefix: cleanPrefix || undefined,
-          goal: goal.value.trim(),
-          lastModifiedBy: name,
-        };
-        if (link) next.bindings.push(binding(link));
-        if (base) await store.update(base, next);
-        else await store.create(next);
-        domain = "";
-        viewed = next.id;
-        folded.set(viewed, false);
-        if (!w) {
+      )
+        throw Error("同一领域已有同名项目");
+      const cleanPrefix = normalizeCodePrefix(codePrefix.value);
+      const next = {
+        ...(w ?? space(label)),
+        name: label,
+        domainId: scope.value || undefined,
+        codePrefix: cleanPrefix || undefined,
+        goal: goal.value.trim(),
+        lastModifiedBy: name,
+      };
+      if (link) next.bindings = [...next.bindings, binding(link)];
+      return next;
+    };
+    const draftText = () => [title.value, codePrefix.value, goal.value].join("\n");
+    if (w) {
+      saveSpaceWithConflict(
+        w,
+        "编辑项目",
+        [title, scope, codePrefix, goal],
+        buildNext,
+        {
+          draftText,
+          afterSave: () => {
+            domain = "";
+            viewed = w.id;
+            folded.set(viewed, false);
+          },
+        },
+      );
+    } else {
+      modal(
+        "新建项目",
+        [title, scope, codePrefix, goal],
+        async () => {
+          const next = buildNext();
+          await store.create(next);
+          domain = "";
+          viewed = next.id;
+          folded.set(viewed, false);
           view = "projects";
           trash = byDate = soon = filter = false;
           dayFilter = "";
           selecting = false;
           selected.clear();
           search.value = "";
-        }
-      },
-      { draftText: () => [title.value, codePrefix.value, goal.value].join("\n") },
-    );
+        },
+        { draftText },
+      );
+    }
     title.focus();
   }
   function addDomain() {
@@ -307,11 +330,18 @@ export function mount(host: HostBridge, name: string) {
   }
 
   const RESOURCE_TTL_MS = 10000;
+  const RESOURCE_BATCH_SIZE = 40;
   const resourceCache = new Map<
     string,
     { status: ResourceStatus; checkedAt: number }
   >();
-  let resourceCheckSeq = 0;
+  const inFlightResourceKeys = new Set<string>();
+  let resourceCacheEpoch = 0;
+
+  function clearResourceCache() {
+    resourceCacheEpoch++;
+    resourceCache.clear();
+  }
 
   function getCachedResourceStatus(
     entry: ProjectResourceEntry,
@@ -334,27 +364,43 @@ export function mount(host: HostBridge, name: string) {
       const hit = resourceCache.get(key);
       if (!force && hit && nowMs - hit.checkedAt < RESOURCE_TTL_MS) {
         out.set(entry.id, hit.status);
-      } else {
+      } else if (force || !inFlightResourceKeys.has(key)) {
         toCheck.push(entry);
       }
     }
     if (!toCheck.length) return out;
-    const seq = ++resourceCheckSeq;
+    const epoch = resourceCacheEpoch;
+    const keys = toCheck.map((entry) =>
+      resourceCheckKey(toResourceCheckInput(entry)),
+    );
+    for (const key of keys) inFlightResourceKeys.add(key);
+    let anyChanged = false;
     try {
-      const results = await host.checkResources(
-        toCheck.map(toResourceCheckInput),
-      );
-      const checkedAt = Date.now();
-      toCheck.forEach((entry, idx) => {
-        const st = results[idx];
-        if (!st) return;
-        const key = resourceCheckKey(toResourceCheckInput(entry));
-        resourceCache.set(key, { status: st, checkedAt });
-        out.set(entry.id, st);
-      });
-      if (seq === resourceCheckSeq && data) render();
+      for (let i = 0; i < toCheck.length; i += RESOURCE_BATCH_SIZE) {
+        const chunk = toCheck.slice(i, i + RESOURCE_BATCH_SIZE);
+        const results = await host.checkResources(
+          chunk.map(toResourceCheckInput),
+        );
+        const checkedAt = Date.now();
+        chunk.forEach((entry, idx) => {
+          const st = results[idx];
+          if (!st) return;
+          const key = resourceCheckKey(toResourceCheckInput(entry));
+          if (epoch === resourceCacheEpoch) {
+            const prev = resourceCache.get(key)?.status;
+            if (JSON.stringify(prev) !== JSON.stringify(st)) {
+              anyChanged = true;
+            }
+            resourceCache.set(key, { status: st, checkedAt });
+          }
+          out.set(entry.id, st);
+        });
+      }
+      if (anyChanged && epoch === resourceCacheEpoch && data) render();
     } catch {
       // Passive resource check failures stay silent; explicit launch reports errors.
+    } finally {
+      for (const key of keys) inFlightResourceKeys.delete(key);
     }
     return out;
   }
@@ -365,9 +411,9 @@ export function mount(host: HostBridge, name: string) {
     if (!entries.length) return;
     const nowMs = Date.now();
     const stale = entries.some((entry) => {
-      const hit = resourceCache.get(
-        resourceCheckKey(toResourceCheckInput(entry)),
-      );
+      const key = resourceCheckKey(toResourceCheckInput(entry));
+      if (inFlightResourceKeys.has(key)) return false;
+      const hit = resourceCache.get(key);
       return !hit || nowMs - hit.checkedAt >= RESOURCE_TTL_MS;
     });
     if (stale) void checkProjectResources(w, false);
@@ -390,7 +436,12 @@ export function mount(host: HostBridge, name: string) {
     title: string,
     fields: HTMLElement[],
     buildDraft: () => Space,
-    options?: { draftText?: () => string; successNotice?: string },
+    options?: {
+      draftText?: () => string;
+      successNotice?: string;
+      prepare?: () => Promise<void>;
+      afterSave?: () => void;
+    },
   ) {
     const base = store.baselineOf(w);
     const conflictBox = el("section");
@@ -411,7 +462,12 @@ export function mount(host: HostBridge, name: string) {
       conflictBox.replaceChildren();
       conflictBox.hidden = false;
       conflictBox.append(
-        el("strong", "此项目已在另一端更新"),
+        el(
+          "strong",
+          err.reason === "deleted"
+            ? "此项目已在另一端删除"
+            : "此项目已在另一端更新",
+        ),
         el(
           "small",
           latest
@@ -421,10 +477,22 @@ export function mount(host: HostBridge, name: string) {
       );
       if (latest?.recentContext) {
         const rc = latest.recentContext;
+        const remoteNext = resolveNextStep(latest, data.items, data.workspaces);
+        const nextLine =
+          remoteNext.kind === "task"
+            ? "最新下一步：" + remoteNext.code + " " + remoteNext.text
+            : remoteNext.kind === "text"
+              ? "最新下一步：" + remoteNext.text
+              : "";
+        const baseResCount = base.record.recentContext?.resources.length ?? 0;
+        const latestResCount = rc.resources.length;
         const preview = [
           rc.doneSummary ? "最新已完成：" + rc.doneSummary : "",
           rc.blockers ? "最新待确认：" + rc.blockers : "",
-          rc.nextStepText ? "最新下一步：" + rc.nextStepText : "",
+          nextLine,
+          latestResCount !== baseResCount
+            ? `最新资料入口：${latestResCount} 项`
+            : "",
         ]
           .filter(Boolean)
           .join("\n");
@@ -432,11 +500,12 @@ export function mount(host: HostBridge, name: string) {
       }
       const actionsRow = el("div");
       actionsRow.className = "conflict-actions";
-      if (latest && latestHash) {
+      if (err.reason === "conflict" && latest && latestHash) {
         const mergeBtn = btn("合并并保存", async () => {
           mctx.failure.textContent = "";
           mctx.ok.disabled = mctx.form.inert = true;
           try {
+            await options?.prepare?.();
             const merged = applySpaceDraftToLatest(
               base.record,
               latest,
@@ -451,12 +520,16 @@ export function mount(host: HostBridge, name: string) {
               },
               merged,
             );
+            options?.afterSave?.();
             mctx.close();
-            notify("已合并并保存项目进展");
+            notify(options?.successNotice || "已合并并保存项目更新");
             await refreshAfterSave();
           } catch (err2) {
             mctx.ok.disabled = mctx.form.inert = false;
-            if (err2 instanceof StoreWriteError && err2.reason === "conflict") {
+            if (
+              err2 instanceof StoreWriteError &&
+              (err2.reason === "conflict" || err2.reason === "deleted")
+            ) {
               renderSpaceConflict(err2, mctx);
               return;
             }
@@ -489,14 +562,19 @@ export function mount(host: HostBridge, name: string) {
       title,
       fields,
       async () => {
+        await options?.prepare?.();
         await store.update(base, buildDraft());
+        options?.afterSave?.();
         if (options?.successNotice) notify(options.successNotice);
       },
       {
         extraSection: conflictBox,
         draftText: options?.draftText,
         onError(err, mctx) {
-          if (err instanceof StoreWriteError && err.reason === "conflict") {
+          if (
+            err instanceof StoreWriteError &&
+            (err.reason === "conflict" || err.reason === "deleted")
+          ) {
             renderSpaceConflict(err, mctx);
             return true;
           }
@@ -550,7 +628,10 @@ export function mount(host: HostBridge, name: string) {
         return { ...w, recentContext: nextRc };
       },
       {
-        draftText: () => nextText.value,
+        draftText: () =>
+          nextTask.value
+            ? "下一步: " + (nextTask.selectedOptions[0]?.textContent ?? "")
+            : nextText.value,
         successNotice: "已记录下次入口",
       },
     );
@@ -623,7 +704,11 @@ export function mount(host: HostBridge, name: string) {
           [
             doneInput.value ? "已完成: " + doneInput.value : "",
             blockerInput.value ? "待确认: " + blockerInput.value : "",
-            nextTextInput.value ? "下一步: " + nextTextInput.value : "",
+            taskSelect.value
+              ? "下一步: " + (taskSelect.selectedOptions[0]?.textContent ?? "")
+              : nextTextInput.value
+                ? "下一步: " + nextTextInput.value
+                : "",
           ]
             .filter(Boolean)
             .join("\n"),
@@ -639,36 +724,61 @@ export function mount(host: HostBridge, name: string) {
     const rc = latestW.recentContext;
     const open = openTasksOf(latestW);
     const listWrap: HTMLElement[] = [];
-    const autoRecordDone = completedTask ? completedTask.title : undefined;
+    const stillDone = Boolean(
+      completedTask &&
+        data.items.some(
+          (t) =>
+            t.id === completedTask.id && !t.deletedAt && t.status === "done",
+        ),
+    );
+    const autoRecordDone = stillDone ? completedTask?.title : undefined;
+    const failure = el("aside");
+    failure.role = "alert";
 
     const applyNext = async (
       nextTaskId: string | null,
       nextText: string,
       recordFinished: boolean,
     ) => {
-      const prevDone = rc?.doneSummary?.trim() ?? "";
-      const nextDone =
-        recordFinished && autoRecordDone && !prevDone.includes(autoRecordDone)
-          ? prevDone
-            ? autoRecordDone + "；" + prevDone
-            : autoRecordDone
-          : prevDone;
-      const nextRc = normalizeRecentContext({
-        ...(rc ?? {}),
-        doneSummary: nextDone,
-        nextStepTaskId: nextTaskId,
-        nextStepText: nextTaskId ? "" : nextText.trim(),
-        resources: rc?.resources ?? [],
-        updatedAt: new Date().toISOString(),
-        updatedBy: name,
-      });
-      await store.update(store.baselineOf(latestW), {
-        ...latestW,
-        recentContext: nextRc,
-      });
-      dialog.close();
-      await refreshAfterSave();
-      notify("已更新下一步");
+      failure.textContent = "";
+      dialog.inert = true;
+      try {
+        const prevDone = rc?.doneSummary?.trim() ?? "";
+        let nextDone =
+          recordFinished && autoRecordDone && !prevDone.includes(autoRecordDone)
+            ? prevDone
+              ? autoRecordDone + "；" + prevDone
+              : autoRecordDone
+            : prevDone;
+        if (nextDone.length > 600) {
+          nextDone = nextDone.slice(0, 599).replace(/[；;]+$/, "") + "…";
+        }
+        const nextRc = normalizeRecentContext({
+          ...(rc ?? {}),
+          doneSummary: nextDone,
+          nextStepTaskId: nextTaskId,
+          nextStepText: nextTaskId ? "" : nextText.trim(),
+          resources: rc?.resources ?? [],
+          updatedAt: new Date().toISOString(),
+          updatedBy: name,
+        });
+        await store.update(store.baselineOf(latestW), {
+          ...latestW,
+          recentContext: nextRc,
+        });
+        dialog.close();
+        await refreshAfterSave();
+        notify("已更新下一步");
+      } catch (err) {
+        if (err instanceof StoreWriteError && err.reason === "conflict") {
+          failure.textContent = "项目已在另一端更新，请关闭刷新后重试";
+          await refresh().catch(error);
+          return;
+        }
+        failure.textContent = "保存失败 · " + String(err);
+      } finally {
+        dialog.inert = false;
+      }
     };
 
     if (autoRecordDone) {
@@ -683,6 +793,14 @@ export function mount(host: HostBridge, name: string) {
         );
         listWrap.push(b);
       }
+      if (open.length > 12) {
+        listWrap.push(
+          el(
+            "small",
+            `共 ${open.length} 项待办，仅显示前 12 项；可在「更新进展」中选择全部`,
+          ),
+        );
+      }
     } else {
       listWrap.push(el("small", "该项目暂无未完成待办，可直接写一句下一步"));
     }
@@ -696,8 +814,14 @@ export function mount(host: HostBridge, name: string) {
       await applyNext(null, customInput.value.trim(), true);
     });
     saveCustom.className = "primary";
+    customInput.onkeydown = (e) => {
+      if (e.key === "Enter" && !e.isComposing) {
+        e.preventDefault();
+        saveCustom.click();
+      }
+    };
     const clearNext = btn("暂不设置下一步", () => applyNext(null, "", true));
-    listWrap.push(customInput, saveCustom, clearNext);
+    listWrap.push(customInput, saveCustom, clearNext, failure);
     choices("为「" + latestW.name + "」选择下一步", listWrap);
   }
 
@@ -723,9 +847,20 @@ export function mount(host: HostBridge, name: string) {
 
     const branchInput = input(
       "记录分支（可选，仓库留空将自动读取）",
-      existing?.branch ?? "",
+      existing?.kind === "url" ? "" : (existing?.branch ?? ""),
     );
     branchInput.maxLength = 120;
+
+    const syncKindUi = () => {
+      const isUrl = kindSel.value === "url";
+      branchInput.disabled = isUrl;
+      branchInput.placeholder = isUrl
+        ? "链接类型无需记录分支"
+        : "记录分支（可选，仓库留空将自动读取）";
+      if (isUrl) branchInput.value = "";
+    };
+    kindSel.onchange = syncKindUi;
+    syncKindUi();
 
     const fields: HTMLElement[] = [kindSel, labelInput, targetInput];
     if (host.pickFolder || host.pickFile) {
@@ -736,6 +871,10 @@ export function mount(host: HostBridge, name: string) {
           const picked = await host.pickFolder?.();
           if (!picked) return;
           targetInput.value = picked;
+          if (kindSel.value === "url") {
+            kindSel.value = "folder";
+            syncKindUi();
+          }
           if (!labelInput.value.trim()) {
             labelInput.value = defaultResourceLabel(
               picked,
@@ -751,10 +890,15 @@ export function mount(host: HostBridge, name: string) {
           const picked = await host.pickFile?.();
           if (!picked) return;
           targetInput.value = picked;
-          if (kindSel.value === "folder" || kindSel.value === "repo") {
+          if (
+            kindSel.value === "folder" ||
+            kindSel.value === "repo" ||
+            kindSel.value === "url"
+          ) {
             kindSel.value = picked.toLowerCase().endsWith(".md")
               ? "note"
               : "file";
+            syncKindUi();
           }
           if (!labelInput.value.trim()) {
             labelInput.value = defaultResourceLabel(
@@ -779,64 +923,118 @@ export function mount(host: HostBridge, name: string) {
       }
     };
 
-    const base = store.baselineOf(w);
-    modal(
+    let autoBranch = "";
+    saveSpaceWithConflict(
+      w,
       existing ? "重新绑定资料" : "添加项目资料",
       fields,
-      async () => {
+      () => {
         const kind = kindSel.value as ResourceKindType;
         const target = targetInput.value.trim();
         const label =
           labelInput.value.trim() || defaultResourceLabel(target, kind);
         if (!target) throw Error("请填写路径或链接");
-        let recordedBranch = branchInput.value.trim();
-        if (!recordedBranch && kind !== "url" && host.checkResources) {
-          const checked = await host
-            .checkResources([{ kind, target }])
-            .catch(() => []);
-          if (checked[0]?.branch) recordedBranch = checked[0].branch;
+        if (kind === "url" && !isSafeUrl(target)) {
+          throw Error("仅支持 http / https / mailto / obsidian 有效链接");
         }
+        const recordedBranch =
+          kind === "url" ? "" : branchInput.value.trim() || autoBranch;
 
         if (
           existing?.source === "binding" &&
           existing.bindingIndex !== undefined
         ) {
-          const nextBindings = structuredClone(w.bindings);
-          const b = nextBindings[existing.bindingIndex];
-          if (b) {
-            b.path = target;
-            b.displayName = label;
-            b.branch = recordedBranch || undefined;
+          if (kind === "folder" || kind === "note") {
+            const nextBindings = structuredClone(w.bindings);
+            const b = nextBindings[existing.bindingIndex];
+            if (b) {
+              b.type =
+                kind === "note"
+                  ? "obsidian-folder"
+                  : b.type === "obsidian-folder"
+                    ? "path"
+                    : b.type;
+              b.path = target;
+              b.displayName = label;
+              b.branch = recordedBranch || undefined;
+            }
+            return { ...w, bindings: nextBindings };
           }
-          await store.update(base, { ...w, bindings: nextBindings });
-        } else {
-          const prevResources = [...(w.recentContext?.resources ?? [])];
-          const updatedEntry = existing
-            ? {
-                id: existing.id,
-                kind,
-                label,
-                target,
-                ...(recordedBranch ? { branch: recordedBranch } : {}),
-              }
-            : resourceRef(kind, label, target, recordedBranch || undefined);
-          const nextResources = existing
-            ? prevResources.map((r) =>
-                r.id === existing.id ? updatedEntry : r,
-              )
-            : [...prevResources, updatedEntry];
+          const nextBindings = w.bindings.filter(
+            (_, idx) => idx !== existing.bindingIndex,
+          );
+          const migrated = resourceRef(
+            kind,
+            label,
+            target,
+            recordedBranch || undefined,
+          );
           const nextRc = normalizeRecentContext({
             ...(w.recentContext ?? {}),
-            resources: nextResources,
+            resources: [...(w.recentContext?.resources ?? []), migrated],
             updatedAt: new Date().toISOString(),
             updatedBy: name,
           });
-          await store.update(base, { ...w, recentContext: nextRc });
+          return { ...w, bindings: nextBindings, recentContext: nextRc };
         }
-        resourceCache.clear();
-        notify(existing ? "已更新资料绑定" : "已添加项目资料");
+
+        const prevResources = [...(w.recentContext?.resources ?? [])];
+        const prevKey = existing
+          ? normalizeResourceKey(existing.target, existing.kind)
+          : null;
+        const nextBindings =
+          prevKey !== null
+            ? w.bindings.filter(
+                (b) =>
+                  b.type === "orca-workspace" ||
+                  !b.path ||
+                  normalizeResourceKey(
+                    b.path,
+                    b.type === "obsidian-folder" ? "note" : "folder",
+                  ) !== prevKey,
+              )
+            : w.bindings;
+        const updatedEntry = existing
+          ? {
+              id: existing.id,
+              kind,
+              label,
+              target,
+              ...(recordedBranch ? { branch: recordedBranch } : {}),
+            }
+          : resourceRef(kind, label, target, recordedBranch || undefined);
+        const nextResources = existing
+          ? prevResources.map((r) => (r.id === existing.id ? updatedEntry : r))
+          : [...prevResources, updatedEntry];
+        const nextRc = normalizeRecentContext({
+          ...(w.recentContext ?? {}),
+          resources: nextResources,
+          updatedAt: new Date().toISOString(),
+          updatedBy: name,
+        });
+        return { ...w, bindings: nextBindings, recentContext: nextRc };
       },
-      { draftText: () => [labelInput.value, targetInput.value].join("\n") },
+      {
+        prepare: async () => {
+          autoBranch = "";
+          const kind = kindSel.value as ResourceKindType;
+          const target = targetInput.value.trim();
+          if (
+            kind !== "url" &&
+            !branchInput.value.trim() &&
+            target &&
+            host.checkResources
+          ) {
+            const checked = await host
+              .checkResources([{ kind, target }])
+              .catch(() => []);
+            if (checked[0]?.branch) autoBranch = checked[0].branch;
+          }
+        },
+        afterSave: clearResourceCache,
+        draftText: () => [labelInput.value, targetInput.value].join("\n"),
+        successNotice: existing ? "已更新资料绑定" : "已添加项目资料",
+      },
     );
     labelInput.focus();
   }
@@ -869,7 +1067,7 @@ export function mount(host: HostBridge, name: string) {
         }),
       });
     }
-    resourceCache.clear();
+    clearResourceCache();
     await refreshAfterSave();
     notify("已更新记录分支为 " + newBranch);
   }
@@ -897,7 +1095,21 @@ export function mount(host: HostBridge, name: string) {
   async function launchResource(w: Space, entry: ProjectResourceEntry) {
     const checkInput = toResourceCheckInput(entry);
     let status: ResourceStatus | undefined;
-    if (host.checkResources) {
+    if (entry.kind === "url") {
+      // Check URL synchronously to preserve user gesture for host.openResource (e.g. orca.shell.openExternal).
+      status = isSafeUrl(entry.target)
+        ? { exists: true, kind: "url", canOpen: true }
+        : {
+            exists: false,
+            kind: "missing",
+            canOpen: false,
+            reason: "仅支持 http / https / mailto / obsidian 链接",
+          };
+      resourceCache.set(resourceCheckKey(checkInput), {
+        status,
+        checkedAt: Date.now(),
+      });
+    } else if (host.checkResources) {
       try {
         const [res] = await host.checkResources([checkInput]);
         status = res;
@@ -913,10 +1125,19 @@ export function mount(host: HostBridge, name: string) {
     }
     if (status && !status.exists) {
       const rc = w.recentContext;
+      const next = resolveNextStep(w, data.items, data.workspaces);
+      const nextLine =
+        next.kind === "task"
+          ? "下一步：" + next.code + " " + next.text
+          : next.kind === "text"
+            ? "下一步：" + next.text
+            : next.kind === "completed"
+              ? "原下一步已完成：" + next.task.title
+              : "";
       const summaryLines = [
         rc?.doneSummary ? "已完成：" + rc.doneSummary : "",
         rc?.blockers ? "待确认：" + rc.blockers : "",
-        rc?.nextStepText ? "下一步：" + rc.nextStepText : "",
+        nextLine,
       ].filter(Boolean);
       const nodes: HTMLElement[] = [
         el("p", entry.label + " · " + (status.reason || "路径不存在或已移动")),
@@ -948,11 +1169,21 @@ export function mount(host: HostBridge, name: string) {
 
     if (status?.branchChanged && status.branch) {
       const detected = status.branch;
+      const failure = el("aside");
+      failure.role = "alert";
       const runChoice = async (fn: () => Promise<void>) => {
+        failure.textContent = "";
         dialog.inert = true;
         try {
           await fn();
           dialog.close();
+        } catch (err) {
+          if (err instanceof StoreWriteError && err.reason === "conflict") {
+            failure.textContent = "项目已在另一端更新，请刷新后重试";
+            await refresh().catch(error);
+            return;
+          }
+          failure.textContent = "操作失败 · " + String(err);
         } finally {
           dialog.inert = false;
         }
@@ -977,6 +1208,7 @@ export function mount(host: HostBridge, name: string) {
         btn("仅更新记录分支", () =>
           runChoice(() => updateResourceBranch(w, entry, detected)),
         ),
+        failure,
       ]);
       return;
     }
@@ -1257,7 +1489,7 @@ export function mount(host: HostBridge, name: string) {
       if (ok.disabled) e.preventDefault();
     };
     dialog.replaceChildren(el("h3", title), el("p", message), failure, foot);
-    dialog.showModal();
+    openDialog();
     cancel.focus();
   }
   function choices(title: string, children: HTMLElement[]) {
@@ -1270,7 +1502,7 @@ export function mount(host: HostBridge, name: string) {
       grid,
       btn("关闭", () => dialog.close()),
     );
-    dialog.showModal();
+    openDialog();
     dialog.scrollTop = 0;
   }
   function linkProject(w: Space, s: Context["spaces"][number]) {
@@ -1412,6 +1644,7 @@ export function mount(host: HostBridge, name: string) {
       const all = data.items.filter((t) => t.workspaceId === w.id),
         live = all.filter((t) => !t.deletedAt);
       const ids = bindingIds(w);
+      const resourceCount = projectResources(w).length;
       summary.textContent =
         w.name +
         " → " +
@@ -1425,8 +1658,10 @@ export function mount(host: HostBridge, name: string) {
         " 项，" +
         ids.length +
         " 个 Orca 入口，" +
-        (w.bindings.length - ids.length) +
-        " 条资料。冲突 " +
+        resourceCount +
+        " 条资料" +
+        (hasRecentContext(w) ? "（含最近工作进展）" : "") +
+        "。冲突 " +
         ids.filter((id) => owners(data.workspaces, id).length > 1).length +
         " 个。保留目标项目的领域及目标，归档来源。";
     };
@@ -1437,7 +1672,9 @@ export function mount(host: HostBridge, name: string) {
     ]);
   }
   function reorder(w: Space, dir: number) {
-    const same = projects().filter((x) => !!x.pinned === !!w.pinned);
+    const same = projects().filter(
+      (x) => !!x.pinned === !!w.pinned && !!x.paused === !!w.paused,
+    );
     const idx = same.findIndex((x) => x.id === w.id),
       other = same[idx + dir];
     if (!other) return notify("已在边界");
@@ -1651,13 +1888,28 @@ export function mount(host: HostBridge, name: string) {
                       { bindings: nextBindings },
                       "已移除资料",
                     );
+                    clearResourceCache();
                   } else {
                     const nextResources = (
                       w.recentContext?.resources ?? []
                     ).filter((r) => r.id !== ref.id);
+                    const removedKey = normalizeResourceKey(
+                      ref.target,
+                      ref.kind,
+                    );
+                    const nextBindings = w.bindings.filter(
+                      (b) =>
+                        b.type === "orca-workspace" ||
+                        !b.path ||
+                        normalizeResourceKey(
+                          b.path,
+                          b.type === "obsidian-folder" ? "note" : "folder",
+                        ) !== removedKey,
+                    );
                     await patchProject(
                       w,
                       {
+                        bindings: nextBindings,
                         recentContext: normalizeRecentContext({
                           ...(w.recentContext ?? {}),
                           resources: nextResources,
@@ -1665,6 +1917,7 @@ export function mount(host: HostBridge, name: string) {
                       },
                       "已移除资料",
                     );
+                    clearResourceCache();
                   }
                 },
               ),
@@ -1993,7 +2246,7 @@ export function mount(host: HostBridge, name: string) {
         }),
         close,
       );
-      dialog.showModal();
+      openDialog();
     },
     {
       selectDate(day) {
@@ -2216,7 +2469,7 @@ export function mount(host: HostBridge, name: string) {
       close();
       await refreshAfterSave();
     };
-    dialog.showModal();
+    openDialog();
   }
   function input(label: string, value = "") {
     const n = el("input");
@@ -2368,8 +2621,14 @@ export function mount(host: HostBridge, name: string) {
     const saveAsCopy = async (close: () => void) => {
       const d = buildDraft();
       const fresh = capture(d.title || "新任务副本", d.workspaceId);
+      const shortCode = nextShortCode(
+        data.items,
+        data.workspaces,
+        d.workspaceId,
+      );
       await store.create({
         ...fresh,
+        shortCode,
         priority: d.priority,
         notes: d.notes,
         dueAt: d.dueAt,
@@ -2667,7 +2926,14 @@ export function mount(host: HostBridge, name: string) {
               !t.workspaceId &&
               t.status !== "archived" &&
               (!filter || cool(t)) &&
-              [t.title, t.notes, ...t.tags, "收集箱"]
+              [
+                displayShortCode(t, data.workspaces),
+                t.shortCode ?? "",
+                t.title,
+                t.notes,
+                ...t.tags,
+                "收集箱",
+              ]
                 .join(" ")
                 .toLowerCase()
                 .includes(search.value.trim().toLowerCase()),
@@ -3201,6 +3467,11 @@ export function mount(host: HostBridge, name: string) {
       lastRefreshAt = Date.now();
       list.removeAttribute("aria-busy");
     }
+    if (queuedCommand && data) {
+      const nextAction = queuedCommand;
+      queuedCommand = null;
+      runHostCommand(nextAction);
+    }
   }
   function download(md: boolean) {
     const a = el("a");
@@ -3340,27 +3611,37 @@ export function mount(host: HostBridge, name: string) {
       if (!dialog.open && Date.now() - lastRefreshAt > 1500)
         refresh().catch(error);
     });
-  if (host.onCommand) {
-    host.onCommand((action) => {
-      if (!data) return;
-      if (action === "quickAdd") {
-        if (!dialog.open)
-          create(active ?? null, view === "today" ? today() : null);
-      } else if (action === "showToday") {
-        switchView("today");
-      } else if (action === "resumeProject") {
-        const activeProj = active
-          ? projects().find((w) => w.id === active)
-          : undefined;
-        if (activeProj) {
-          showProject(activeProj);
-          if (hasRecentContext(activeProj)) void resumeLauncher(activeProj);
-          else editContext(activeProj);
-        } else {
-          switchView("projects");
-        }
+  let queuedCommand: string | null = null;
+  function runHostCommand(action: string) {
+    if (!data) {
+      queuedCommand = action;
+      return;
+    }
+    if (action === "quickAdd") {
+      if (!dialog.open)
+        create(active ?? null, view === "today" ? today() : null);
+    } else if (action === "showToday") {
+      if (!dialog.open) switchView("today");
+      else notify("请先关闭当前弹窗");
+    } else if (action === "resumeProject") {
+      if (dialog.open) {
+        notify("请先完成或取消当前编辑");
+        return;
       }
-    });
+      const activeProj = active
+        ? projects().find((w) => w.id === active)
+        : undefined;
+      if (activeProj) {
+        showProject(activeProj);
+        if (hasRecentContext(activeProj)) void resumeLauncher(activeProj);
+        else editContext(activeProj);
+      } else {
+        switchView("projects");
+      }
+    }
+  }
+  if (host.onCommand) {
+    host.onCommand((action) => runHostCommand(action));
   }
   host.storage
     .watch(() => refresh().catch(error))

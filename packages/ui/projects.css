@@ -402,6 +402,9 @@ body > output {
   color: light-dark(#fff, #131313);
   border-radius: 6px;
 }
+.resume-next-done button:hover {
+  background: color-mix(in srgb, var(--cta) 86%, var(--quiver-bg));
+}
 .resume-chips,
 .resume-actions,
 .resume-empty,
@@ -423,6 +426,9 @@ body > output {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.resource-chip:hover {
+  background: var(--tint);
+}
 .resource-chip.warn {
   border-color: var(--brand);
   font-weight: 600;
@@ -439,11 +445,18 @@ body > output {
   background: var(--quiver-bg);
   border: 1px solid var(--quiver-border);
 }
+.resume-actions button:hover,
+.resume-empty button:hover {
+  background: var(--tint);
+}
 .resume-actions .resume-go {
   background: var(--cta);
   color: light-dark(#fff, #131313);
   border-color: transparent;
   font-weight: 600;
+}
+.resume-actions .resume-go:hover {
+  background: color-mix(in srgb, var(--cta) 86%, var(--quiver-bg));
 }
 .resume-empty {
   margin: 0 0 8px;
@@ -528,6 +541,10 @@ body > output {
   padding: 4px 8px;
   border: 1px solid var(--quiver-border);
   background: var(--soft);
+}
+.code-bar button:hover,
+.pick-row button:hover {
+  background: var(--tint);
 }
 @media (max-width: 320px) {
   .resume-card {

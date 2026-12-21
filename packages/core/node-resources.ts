@@ -3,6 +3,9 @@ import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { ResourceCheckInput, ResourceStatus } from "./index";
+import { isSafeUrl } from "./projects";
+
+export { isSafeUrl };
 
 export function expandHome(raw: string): string {
   const t = raw.trim();
@@ -13,15 +16,10 @@ export function expandHome(raw: string): string {
   return t;
 }
 
-export function isSafeUrl(raw: string): boolean {
-  const t = raw.trim();
-  if (!t || /[\r\n\0]/.test(t)) return false;
-  try {
-    const u = new URL(t);
-    return ["http:", "https:", "mailto:", "obsidian:"].includes(u.protocol);
-  } catch {
-    return false;
-  }
+export function normalizeLocalPath(raw: string): string | null {
+  const expanded = expandHome(raw);
+  if (!expanded || !isAbsolute(expanded)) return null;
+  return resolve(expanded);
 }
 
 export async function readGitBranch(
@@ -34,7 +32,7 @@ export async function readGitBranch(
   } catch {
     return undefined;
   }
-  for (let depth = 0; depth < 5; depth++) {
+  for (let depth = 0; depth < 16; depth++) {
     const gitEntry = join(dir, ".git");
     try {
       const gst = await fs.stat(gitEntry);
@@ -42,8 +40,12 @@ export async function readGitBranch(
       if (gst.isDirectory()) {
         headFile = join(gitEntry, "HEAD");
       } else if (gst.isFile()) {
-        const pointer = (await fs.readFile(gitEntry, "utf8")).trim();
-        const m = pointer.match(/^gitdir:\s*(.+)$/i);
+        const firstLine =
+          (await fs.readFile(gitEntry, "utf8"))
+            .split(/\r?\n/)
+            .find((l) => l.trim().length > 0)
+            ?.trim() ?? "";
+        const m = firstLine.match(/^gitdir:\s*(.+)$/i);
         if (m) {
           const gitDir = isAbsolute(m[1].trim())
             ? m[1].trim()
@@ -55,7 +57,7 @@ export async function readGitBranch(
         const head = (await fs.readFile(headFile, "utf8")).trim();
         const refMatch = head.match(/^ref:\s*refs\/heads\/(.+)$/);
         if (refMatch) return refMatch[1].trim();
-        if (/^[0-9a-f]{7,40}$/i.test(head)) return "HEAD@" + head.slice(0, 7);
+        if (/^[0-9a-f]{7,64}$/i.test(head)) return "HEAD@" + head.slice(0, 7);
         return undefined;
       }
     } catch {
@@ -99,7 +101,15 @@ export async function checkLocalResource(
       reason: "请在 Orca 侧核对工作区状态",
     };
   }
-  const resolved = expandHome(target);
+  const resolved = normalizeLocalPath(target);
+  if (!resolved) {
+    return {
+      exists: false,
+      kind: "missing",
+      canOpen: false,
+      reason: "请输入绝对路径或以 ~ 开头的路径",
+    };
+  }
   try {
     const st = await fs.stat(resolved);
     const kind = st.isDirectory() ? "dir" : "file";
@@ -152,13 +162,17 @@ export async function openLocalResource(
     if (!isSafeUrl(target)) {
       return { ok: false, message: "不支持的链接协议" };
     }
+    const safeHref = new URL(target).href;
     try {
       if (process.platform === "win32") {
-        await launcher("rundll32.exe", ["url.dll,FileProtocolHandler", target]);
+        await launcher("rundll32.exe", [
+          "url.dll,FileProtocolHandler",
+          safeHref,
+        ]);
       } else if (process.platform === "darwin") {
-        await launcher("open", [target]);
+        await launcher("open", [safeHref]);
       } else {
-        await launcher("xdg-open", [target]);
+        await launcher("xdg-open", [safeHref]);
       }
       return { ok: true };
     } catch (e) {
@@ -170,7 +184,10 @@ export async function openLocalResource(
     return { ok: false, message: "请使用 Orca 工作区入口切换" };
   }
 
-  const resolved = expandHome(target);
+  const resolved = normalizeLocalPath(target);
+  if (!resolved) {
+    return { ok: false, message: "请输入绝对路径或以 ~ 开头的路径" };
+  }
   let isDir = false;
   try {
     const st = await fs.stat(resolved);
@@ -181,7 +198,7 @@ export async function openLocalResource(
 
   try {
     if (process.platform === "win32") {
-      if (isDir) {
+      if (isDir || resolved.includes("#")) {
         await launcher("explorer.exe", [resolved]);
       } else {
         await launcher("rundll32.exe", [

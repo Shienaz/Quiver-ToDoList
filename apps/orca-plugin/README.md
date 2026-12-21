@@ -36,6 +36,10 @@ orca plugin update shienaz.quiver-todo
 
 The plugin and desktop app default to `~/QuiverTasks`. Choose a dedicated data folder in Settings. Exported Markdown includes the full JSON snapshot (including deleted tasks and workspace paths).
 
+## What's New in 0.2.3
+
+- **Stability & Reliability Patch for 0.2.2**: Added proper worker `deactivate()` cleanup, cold-start command queueing & ack deduplication, passive status bar disk watch + midnight rollover + multiline tooltips, lossless 3-way `recentContext` / `resources` conflict merge, stricter URL & absolute path validation with native Windows path handling, async Desktop IPC, and fixes for paused project reordering, `saveAsCopy` short codes, and resource dialogs.
+
 ## What's New in 0.2.2
 
 - **Resume Last Work**: Added manual project `recentContext` (*Done*, *Blockers*, *Next Step* linked task or one-sentence leave prompt, attached resources) and `paused` state (`schemaVersion: 1` backward-compatible with cross-process conflict merge).

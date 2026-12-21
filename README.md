@@ -84,6 +84,12 @@ Quiver-ToDoList/
 
 ## Release Notes
 
+### 0.2.3 (0.2.2 Patch)
+
+- **Orca Worker Lifecycle & Command Reliability**: Exported `deactivate()` to cleanly release Chokidar watchers and timers, added cold-start command queueing & live command acknowledgment (`ackCommand`) without clobbering open forms, added passive file watching + midnight rollover + snapshot caching for the bottom status bar, and preserved multiline status bar tooltips.
+- **Lossless 3-Way Context Merge & Conflict Dialogs**: Fixed clearing `recentContext` fields wiping concurrent remote edits, merged `nextStep` atomically and `resources` by ID, added conflict merge UI to project/resource editing, and surfaced errors inside next-step & branch-drift dialogs.
+- **Cross-Platform Resource & Desktop Stability**: Made Desktop's Tauri `local` command async (`spawn_blocking`) to prevent UI freezes on slow mounts/locks, switched Windows desktop launch to native `ShellExecuteW`, normalized Windows `/` paths and rejected relative paths, hardened strict URL validation across Node & Rust, extended Git branch lookup (16 levels + SHA-256 detached HEAD), and fixed `paused` project reordering, `saveAsCopy` short codes, and Inbox bulk-select short-code filtering.
+
 ### 0.2.2
 
 - **Resume Last Work**: Added `recentContext` (*Done*, *Blockers*, *Next Step* task link or one-sentence prompt, attached local resources, timestamps) and `paused` project state on `Workspace` (fully `schemaVersion: 1` backward-compatible with cross-process conflict merge).
