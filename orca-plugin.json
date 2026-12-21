@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "quiver-todo",
   "name": "Quiver Todo",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "license": "MIT",
   "description": "Local-first personal task and project sidebar for Orca and desktop — resume last work context, multi-workspace bindings, readable task codes, local calendar deadlines, inbox triage and cross-process safe sync.",
   "author": {
