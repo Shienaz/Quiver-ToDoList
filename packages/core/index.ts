@@ -13,6 +13,8 @@ import {
   type Space,
 } from "./model";
 export * from "./model";
+export * from "./planning";
+export * from "./reminders";
 export * from "./projects";
 const now = () => new Date().toISOString();
 
@@ -79,6 +81,7 @@ export interface ResourceStatus {
 
 export interface HostBridge {
   storage: StorageAdapter;
+  reminderDevice?(): Promise<import("./model").Receiver>;
   settings(): Promise<{ root: string; shortcut?: string }>;
   configure(root: string, shortcut?: string): Promise<void>;
   context?(): Promise<{
@@ -477,6 +480,14 @@ export type EditableTaskField =
   | "priority"
   | "workspaceId"
   | "tags"
+  | "estimatedMinutes"
+  | "energyLevel"
+  | "blocked"
+  | "requiredHost"
+  | "recurrence"
+  | "remindAt"
+  | "reminder"
+  | "occurrences"
   | "cooldownFriendly"
   | "status"
   | "deletedAt";
@@ -498,6 +509,14 @@ const DIFF_FIELDS: EditableTaskField[] = [
   "priority",
   "workspaceId",
   "tags",
+  "estimatedMinutes",
+  "energyLevel",
+  "blocked",
+  "requiredHost",
+  "recurrence",
+  "remindAt",
+  "reminder",
+  "occurrences",
   "cooldownFriendly",
   "status",
   "deletedAt",
@@ -535,6 +554,15 @@ export function applyDraftToLatest(
   latest: Task,
   draft: Task,
 ): Task {
+  if (!sameValue(base.occurrences, latest.occurrences))
+    throw Error("周期任务已进入下一次，请载入最新任务或另存副本");
+  if (
+    !sameValue(base.recurrence, latest.recurrence) &&
+    ["recurrence", "dueAt", "remindAt", "reminder"].some(
+      (k) => !sameValue(base[k], draft[k]),
+    )
+  )
+    throw Error("周期规则已变化，请载入最新任务再修改时间");
   const merged: Task = structuredClone(latest);
   for (const field of DIFF_FIELDS) {
     if (field === "deletedAt") continue;
@@ -558,6 +586,8 @@ export function applyDraftToLatest(
   ) {
     merged.status = merged.workspaceId ? "todo" : "inbox";
   }
+  // Never attach a concurrent delivery receipt to a newly selected time.
+  if (base.remindAt !== draft.remindAt) merged.reminder = draft.reminder;
   if (!sameValue(latest.status, merged.status)) {
     merged.completedAt = merged.status === "done" ? now() : null;
   }
@@ -924,6 +954,14 @@ export class Store {
               "deletedAt",
               "name",
               "workspaceId",
+              "estimatedMinutes",
+              "energyLevel",
+              "blocked",
+              "requiredHost",
+              "recurrence",
+              "remindAt",
+              "reminder",
+              "occurrences",
               "subtasks",
               "links",
               "domainId",
@@ -1130,6 +1168,12 @@ export class Store {
         Date.parse(incoming.meta.updatedAt) >
           Date.parse(current.meta.updatedAt));
     if (metaNewer) {
+      // Importing a snapshot must not delegate notification delivery to another
+      // machine, opt this installation in or change lock-screen privacy.
+      if (current.meta.preferences.reminders)
+        incoming.meta.preferences.reminders =
+          current.meta.preferences.reminders;
+      else delete incoming.meta.preferences.reminders;
       try {
         const res = await this.writeConditional(
           "meta.json",

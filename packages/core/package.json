@@ -6,7 +6,7 @@
     "./node": "./node.ts"
   },
   "scripts": {
-    "test": "tsx --test core.test.ts",
+    "test": "tsx --test core.test.ts planning.test.ts",
     "build": "tsc -p ../../tsconfig.json"
   },
   "dependencies": {

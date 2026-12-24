@@ -7,6 +7,8 @@ import {
   type Task,
   type Data,
 } from "./model";
+import { advanceOccurrence } from "./planning";
+
 const mark = (i: Task) =>
   ({ done: "x", archived: "-", in_progress: "/", todo: " ", inbox: " " })[
     i.status
@@ -119,6 +121,11 @@ export function parseMarkdown(text: string, current: Data, host: string) {
     if (original && local) {
       const equal = (a: unknown, b: unknown) =>
         JSON.stringify(a) === JSON.stringify(b);
+      if (
+        !equal(original.occurrences, local.occurrences) ||
+        !equal(original.recurrence, local.recurrence)
+      )
+        throw Error("Markdown 导入冲突，周期任务已变更 · " + local.title);
       for (const field of [
         "title",
         "priority",
@@ -148,9 +155,18 @@ export function parseMarkdown(text: string, current: Data, host: string) {
     } else if (local) {
       throw Error("Markdown 缺少可核对的原始记录 · " + local.id);
     }
-    const next = Item.parse(touch(merged, host));
-    if (original) Object.assign(original, next);
-    else data.items.push(next);
+    const completed =
+      merged.recurrence &&
+      merged.status === "done" &&
+      original?.status !== "done";
+    const record = completed
+      ? advanceOccurrence({ ...merged, status: "todo" }, "done")
+      : merged;
+    const next = Item.parse(touch(record, host));
+    if (original) {
+      if (completed) delete original.reminder;
+      Object.assign(original, next);
+    } else data.items.push(next);
   }
   return data;
 }

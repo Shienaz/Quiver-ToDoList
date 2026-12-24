@@ -23,6 +23,9 @@
 
 ## Highlights
 
+- **Reminders and recurring tasks (0.2.4)** — Choose one installation for notifications, defer them overnight, and snooze an individual reminder. Complete or skip a single occurrence without shifting the rest of a series.
+- **Manual focus (0.2.4)** — Find a task that fits your time, energy and current client, with an optional cooldown filter. No external API or quota detection.
+
 - **Resume Last Work (`0.2.2`)** — Keep a lightweight manual summary per project (*Done*, *Blockers*, *Next Step* linked to an open task or one-sentence leave prompt, and *Paused* status). Checking off a project's next-step task prompts you to pick the next item.
 - **Local Resource Check & Safe Open (`0.2.2`)** — Attach local folders, Git repositories, notes, files, or URLs alongside Orca workspaces. Quiver verifies paths on disk, detects Git branch changes without ever auto-checking-out or overwriting, and keeps your saved summary with one-click rebinding if a path moves.
 - **Readable Task Short Codes (`0.2.2`)** — Every task keeps a ULID primary key while displaying a short reference code (e.g. `PAPER-12`, `DEV-4`, `INB-2`) that is searchable and one-click copyable for notes, commits, and agent chats.
@@ -67,7 +70,7 @@ Download the latest release from [GitHub Releases](https://github.com/Shienaz/Qu
 
 ## Permissions Transparency (Orca)
 
-Quiver declares only **two** minimal Orca host capabilities: `storage:own` and `workspace:read`. It uses `trusted-worker` solely to read/write your local `~/QuiverTasks` shards, check/open local resources you explicitly attach to a project, and query/switch Orca workspaces (`workspace.list`, `project.list`, `workspace.open`). It makes **no network requests**, reads **no credentials or SSH keys**, never runs arbitrary shell commands (only invokes the OS native file/URL opener on explicit user click), and never modifies terminals or agents.
+Quiver declares `storage:own`, `workspace:read` and, starting with 0.2.4, `notifications:show`. Orca may ask for approval on upgrade. Notifications are off by default. The `trusted-worker` can submit notifications for this installation when selected, read/write your local `~/QuiverTasks` shards, check/open local resources you explicitly attach to a project, and query/switch Orca workspaces (`workspace.list`, `project.list`, `workspace.open`). It makes **no network requests**, reads **no credentials or SSH keys**, never runs arbitrary shell commands (only invokes the OS native file/URL opener on explicit user click), and never modifies terminals or agents.
 
 ## Monorepo Layout
 
@@ -83,6 +86,19 @@ Quiver-ToDoList/
 ```
 
 ## Release Notes
+
+### 0.2.4 · Recurring tasks, reminders and manual focus
+
+1. In the task editor, expand **提醒、重复、估时与备注**. Choose a due date to repeat every N days, weeks or months. Set an independent local reminder time, including before the due date.
+2. In **更多操作 → 提醒与免打扰**, select the installation that should notify you. Selecting another receiver replaces the previous one for that data folder. Clearing that installation's local settings may require selecting it again. Snapshot imports keep the current receiver and privacy settings.
+3. Open **更多操作 → 任务提醒** to find scheduled tasks. On a task row, click the reminder to snooze for 10, 30 or 60 minutes. The delay starts at the later of the current time and the scheduled time. System notifications hide task titles by default and combine overdue reminders.
+4. **专注** shows individual tasks that fit the available minutes and energy level. A task needs a positive estimate. Paused projects, pending dependencies and tasks requiring the other client are excluded. Candidates are sorted by deadline day, shorter estimate, then pinned project.
+
+**Timing and delivery.** The desktop app uses a Rust timer and Tauri native notifications. The Orca worker uses `notifications.show`. The selected client checks on startup and every 30 seconds while running. Desktop also checks on window focus. Hiding the desktop window keeps it in the tray. There is no separate wake service. After exit, sleep or quiet hours, the next active check submits missed reminders for open tasks. Quiet hours use local time with an inclusive start and exclusive end. Saved one-time alarms are absolute instants. Changing time zones changes their displayed local time. Repeating dates use local calendar arithmetic on the device advancing the series.
+
+**Recovery.** The task shard stores the pending claim and host submission result. A rejected submission is eligible again after five minutes. A claim interrupted by a crash is retried after two minutes. A crash between host acceptance and writing the receipt may repeat a notification. Host acceptance does not guarantee that the OS displayed a banner.
+
+**Recurrence.** One active occurrence shares the task's ID and short code. Completing or skipping advances exactly one interval, even when several are overdue. The history and next occurrence are saved in one conditional write. The calendar shows the current occurrence only. The editor supports **仅改本次**, **仅改后续** and **本次及后续**. Changes to future occurrences leave the current one intact. When you specify a new future date, it becomes the first date in that new sequence. Monthly rules clamp to the end of short months without losing the original day. Choose **本次及后续 → 不重复** to end a series. Use 0.2.4 on both clients before editing recurring tasks.
 
 ### 0.2.3 (0.2.2 Patch)
 
@@ -123,6 +139,7 @@ node scripts/sidebar-smoke.cjs
 node --import tsx scripts/sidebar-concurrency.mjs
 node --import tsx scripts/sidebar-projects.mjs
 node --import tsx scripts/sidebar-resume.mjs
+node --import tsx scripts/sidebar-planning.mjs
 cargo build --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
 node --import tsx scripts/cross-process-race.mjs
 ```

@@ -1,3 +1,4 @@
+import type { JsonValue } from "orca";
 import { assert, mockHost, mountWorker, test } from "orca/testing";
 import * as main from "../dist/worker.js";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -49,8 +50,14 @@ test("round trips a local shard, batches readAll and caches root/context/memory"
       op: string,
       path = "meta.json",
       value = "{}",
-      expect?: unknown,
-    ) => worker.request("quiver.rpc", { op, path, value, expect });
+      expect?: JsonValue,
+    ) =>
+      worker.request("quiver.rpc", {
+        op,
+        path,
+        value,
+        ...(expect === undefined ? {} : { expect }),
+      });
 
     const created = (await rpc(
       "conditionalWrite",
@@ -136,10 +143,7 @@ test("0.2.2: worker checks local resources, updates status bar with active next 
   const root = await mkdtemp(join(tmpdir(), "quiver-022-"));
   const repoDir = join(root, "sample-repo");
   await mkdir(join(repoDir, ".git"), { recursive: true });
-  await writeFile(
-    join(repoDir, ".git", "HEAD"),
-    "ref: refs/heads/exp-022\n",
-  );
+  await writeFile(join(repoDir, ".git", "HEAD"), "ref: refs/heads/exp-022\n");
   const host = mockHost({
     storage: { root },
     results: {
@@ -180,8 +184,13 @@ test("0.2.2: worker checks local resources, updates status bar with active next 
   });
   const worker = await mountWorker(main, { host });
   try {
-    const rpc = (op: string, path = "", value = "", expect?: unknown) =>
-      worker.request("quiver.rpc", { op, path, value, expect });
+    const rpc = (op: string, path = "", value = "", expect?: JsonValue) =>
+      worker.request("quiver.rpc", {
+        op,
+        path,
+        value,
+        ...(expect === undefined ? {} : { expect }),
+      });
 
     // Create linked project with recentContext nextStepText
     const wsId = "ws_01J00000000000000000000001";
@@ -201,7 +210,9 @@ test("0.2.2: worker checks local resources, updates status bar with active next 
         color: "#498577",
         icon: "folder",
         collapsedDefault: false,
-        bindings: [{ type: "orca-workspace", workspaceId: "ws-active", branch: "main" }],
+        bindings: [
+          { type: "orca-workspace", workspaceId: "ws-active", branch: "main" },
+        ],
         recentContext: {
           doneSummary: "核对基线",
           blockers: "",
@@ -311,6 +322,59 @@ test("0.2.2: worker checks local resources, updates status bar with active next 
   } finally {
     await worker.deactivate();
     assert.equal(typeof main.deactivate, "function");
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("0.2.4: the selected Orca worker catches up privately on startup and respects saved receipts", async () => {
+  const root = await mkdtemp(join(tmpdir(), "quiver-024-"));
+  const receiver = { host: "orca", id: "worker-test" };
+  const id = "item_01J00000000000000000000001";
+  const host = mockHost({
+    storage: { root, "reminder-device": receiver.id },
+    results: {
+      "notifications.show": { delivered: true },
+      "statusBar.update": { ok: true },
+    },
+  });
+  try {
+    await mkdir(join(root, "items"));
+    await writeFile(
+      join(root, "meta.json"),
+      JSON.stringify({ preferences: { reminders: { receiver, quiet: null } } }),
+    );
+    await writeFile(
+      join(root, "items", id + ".json"),
+      JSON.stringify({
+        id,
+        revision: 1,
+        title: "private",
+        status: "inbox",
+        deletedAt: null,
+        remindAt: "2024-01-01T00:00:00Z",
+      }),
+    );
+    for (let i = 0; i < 2; i++) {
+      const worker = await mountWorker(main, { host });
+      try {
+        assert.deepEqual(
+          await worker.request("quiver.rpc", { op: "reminderDevice" }),
+          receiver,
+        );
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        const raw = await worker.request("quiver.rpc", {
+          op: "read",
+          path: "items/" + id + ".json",
+        });
+        assert.equal(JSON.parse(String(raw)).reminder?.delivery?.state, "sent");
+        const calls = host.callsOf("notifications.show");
+        assert.equal(calls.length, 1);
+        assert.equal(JSON.stringify(calls).includes("private"), false);
+      } finally {
+        await worker.deactivate();
+      }
+    }
+  } finally {
     await rm(root, { recursive: true, force: true });
   }
 });

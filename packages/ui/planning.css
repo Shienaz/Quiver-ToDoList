@@ -1,0 +1,83 @@
+dialog:has(.plan-pair) {
+  scroll-padding-bottom: 62px;
+}
+dialog:has(.plan-pair) form footer {
+  box-shadow: 0 18px var(--quiver-bg);
+  padding-block: 4px;
+}
+.plan-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.plan-pair label,
+form details {
+  min-width: 0;
+}
+.plan-hint {
+  display: block;
+  font-size: 0.85rem;
+  color: var(--quiver-muted);
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+form details .plan-hint {
+  margin-top: 5px;
+}
+form input[type="datetime-local"] {
+  padding-inline: 4px;
+  font-size: 0.9rem;
+}
+.focus-picker,
+.focus-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+}
+.focus-picker label:has(input[type="checkbox"]) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.focus-picker input[type="checkbox"] {
+  margin: 0;
+  order: -1;
+}
+.choices .reminder-row,
+.focus-list button {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.reminder-row small {
+  display: block;
+  margin-top: 4px;
+  color: var(--quiver-muted);
+}
+.focus-list .plan-hint {
+  margin-top: 4px;
+}
+article section .plan-actions {
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+article section .plan-actions button {
+  padding: 3px 5px;
+  background: var(--soft);
+  font: inherit;
+  white-space: normal;
+  color: var(--quiver-text);
+}
+article section .plan-actions button:hover {
+  background: var(--tint);
+}
+@media (max-width: 320px) {
+  .plan-pair input,
+  .plan-pair select {
+    padding-inline: 3px;
+  }
+  form input[type="datetime-local"] {
+    font-size: 0.82rem;
+  }
+}

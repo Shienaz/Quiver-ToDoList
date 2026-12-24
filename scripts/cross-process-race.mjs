@@ -5,7 +5,14 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NodeFsAdapter } from "../packages/core/node.ts";
-import { capture, space, sha256Hex } from "../packages/core/index.ts";
+import {
+  Store,
+  capture,
+  deliverReminders,
+  snooze,
+  space,
+  sha256Hex,
+} from "../packages/core/index.ts";
 
 const binName = process.platform === "win32" ? "quiver.exe" : "quiver";
 const rustBin = join(
@@ -458,6 +465,63 @@ try {
   // 4. Verify no leftover .lock or .tmp files
   const entries = await readdir(join(root, "items"));
   assert.deepEqual(entries, [`${seed.id}.json`]);
+
+  // The Rust CLI delegates to the same file operations as desktop IPC.
+  // Use a separate folder so the race fixtures cannot trigger a reminder.
+  const reminderRoot = join(root, "reminders");
+  const rustStorage = {
+    read: (path) => runRust({ root: reminderRoot, op: "read", path }),
+    readAll: () => runRust({ root: reminderRoot, op: "readAll" }),
+    conditionalWrite: (path, value, expect) =>
+      runRust({
+        root: reminderRoot,
+        op: "conditionalWrite",
+        path,
+        value,
+        expect,
+      }),
+  };
+  const orca = new Store(new NodeFsAdapter(reminderRoot), "orca");
+  const desktop = new Store(rustStorage, "desktop");
+  const receiver = { host: "desktop", id: "local-desktop" };
+  const worker = { host: "orca", id: "local-orca" };
+  const select = (device) =>
+    orca.updateMeta((m) => ({
+      ...m,
+      preferences: {
+        ...m.preferences,
+        reminders: { receiver: device, showTitle: false, quiet: null },
+      },
+    }));
+  const wake = new Date("2026-12-25T00:05:00+08:00");
+  const messages = [];
+  const send = async (body) => !!messages.push(body);
+  await select(receiver);
+  await orca.create({
+    ...capture("跨午夜提醒"),
+    remindAt: "2026-12-24T23:59:00+08:00",
+  });
+  await Promise.all([
+    deliverReminders(orca, worker, send, wake),
+    deliverReminders(desktop, receiver, send, wake),
+  ]);
+  assert.equal(messages.length, 1);
+  const [submitted] = (await orca.load()).items;
+  assert.equal(submitted.reminder.delivery.host, "desktop");
+  assert.equal(submitted.reminder.delivery.state, "sent");
+  await select(worker);
+  assert.equal(await deliverReminders(orca, worker, send, wake), 0);
+  await desktop.update(orca.baselineOf(submitted), snooze(submitted, 10, wake));
+  assert.equal(await deliverReminders(orca, worker, send, wake), 0);
+  const later = new Date(wake.getTime() + 600000);
+  assert.equal(await deliverReminders(orca, worker, send, later), 1);
+  await select(receiver);
+  assert.equal(await deliverReminders(desktop, receiver, send, later), 0);
+  assert.equal(messages.length, 2);
+  assert.equal((await desktop.load()).items[0].reminder.delivery.host, "orca");
+  console.log(
+    "PASS: Rust and Node share claims, snooze and receipts across device switches",
+  );
 
   console.log(
     `CROSS-PROCESS RACE PASS (12 rounds: nodeWins=${nodeWins}, rustWins=${rustWins}, finalRev=${prev.revision + 1})`,

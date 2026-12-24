@@ -56,6 +56,7 @@ const OrcaHostBridge: HostBridge = {
     },
   },
   settings: () => rpc("settings"),
+  reminderDevice: () => rpc("reminderDevice"),
   configure: (p) => rpc("configure", p),
   remember: (k, v) => rpc("remember", k, v),
   recall: (k) => rpc("recall", k),

@@ -1,4 +1,6 @@
 import {
+  Store,
+  deliverReminders,
   Item,
   Meta,
   Workspace,
@@ -14,7 +16,7 @@ import {
   checkLocalResource,
   openLocalResource,
 } from "@quiver/core/node";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { OrcaWorkerApi } from "orca/worker";
@@ -178,6 +180,62 @@ export default function activate(orca: OrcaWorkerApi) {
     const root = await getRoot();
     return (adapter ??= new NodeFsAdapter(root));
   };
+
+  let identity: Promise<string> | undefined;
+  function deviceId() {
+    identity ??= (async () => {
+      const stored = await orca.storage.get("reminder-device");
+      if (typeof stored === "string" && stored) return stored;
+      const id = randomUUID();
+      await orca.storage.set("reminder-device", id);
+      return id;
+    })().catch((e) => {
+      identity = undefined;
+      throw e;
+    });
+    return identity;
+  }
+  let scanning = false;
+  async function checkReminders() {
+    if (scanning || disposed || !orca.host.has("notifications.show")) return;
+    scanning = true;
+    try {
+      const fs = await getAdapter();
+      const raw = await fs.read("meta.json");
+      if (
+        !raw ||
+        Meta.parse(JSON.parse(raw)).preferences.reminders?.receiver?.host !==
+          "orca"
+      )
+        return;
+      const id = await deviceId();
+      if (disposed || fs !== adapter) return;
+      let attempted = false;
+      await deliverReminders(
+        new Store(fs, "orca"),
+        { host: "orca", id },
+        async (body) => {
+          if (disposed || fs !== adapter) return false;
+          attempted = true;
+          try {
+            return (
+              await orca.host.call("notifications.show", {
+                title: "Quiver",
+                body,
+              })
+            ).delivered;
+          } catch {
+            return false;
+          }
+        },
+      );
+      if (attempted && !disposed) scheduleChanged(true);
+    } catch {
+      // A read or lock failure is retried on the next native worker tick.
+    } finally {
+      scanning = false;
+    }
+  }
 
   const invalidateContext = () => {
     cachedContext = undefined;
@@ -383,6 +441,10 @@ export default function activate(orca: OrcaWorkerApi) {
     midnightTimer.unref?.();
   }
 
+  const reminderTimer = setInterval(checkReminders, 30000);
+  reminderTimer.unref?.();
+  void checkReminders();
+
   subscriptions.push(
     orca.panels.handle("quiver.rpc", async (input) => {
       const {
@@ -398,6 +460,11 @@ export default function activate(orca: OrcaWorkerApi) {
       };
       const root = await getRoot();
       if (op === "settings") return { root };
+      if (op === "reminderDevice") {
+        if (!orca.host.has("notifications.show"))
+          throw Error("Orca 未授权通知，请检查插件权限");
+        return { host: "orca", id: await deviceId() };
+      }
       if (op === "configure") {
         const trimmedPath = path.trim();
         const next = new NodeFsAdapter(trimmedPath);
@@ -551,6 +618,7 @@ export default function activate(orca: OrcaWorkerApi) {
     if (notifyTimer) clearTimeout(notifyTimer);
     if (statusBarTimer) clearTimeout(statusBarTimer);
     if (midnightTimer) clearInterval(midnightTimer);
+    clearInterval(reminderTimer);
     for (const sub of subscriptions) sub.dispose();
     const prevStop = stop;
     stop = undefined;

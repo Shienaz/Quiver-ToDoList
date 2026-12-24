@@ -63,6 +63,19 @@ export const RecentContext = z
   .passthrough();
 export type RecentContextData = z.infer<typeof RecentContext>;
 
+const clock = str.regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+export const ReminderSettings = z
+  .object({
+    receiver: z
+      .object({ host: z.enum(["desktop", "orca"]), id: str.min(1) })
+      .nullable(),
+    quiet: z.object({ start: clock, end: clock }).nullable(),
+    showTitle: bool.default(false),
+  })
+  .passthrough();
+export type ReminderPrefs = z.infer<typeof ReminderSettings>;
+export type Receiver = NonNullable<ReminderPrefs["receiver"]>;
+
 export const Meta = z
   .object({
     ...base,
@@ -88,6 +101,7 @@ export const Meta = z
       .default(null),
     preferences: z
       .object({
+        reminders: ReminderSettings.optional(),
         projectView: z.enum(["today", "projects", "inbox", "ddl"]).optional(),
         domains: z
           .array(z.object({ id: str, label: str }).passthrough())
@@ -144,24 +158,71 @@ export const Workspace = z
   })
   .passthrough();
 
+const taskFields = z.object({
+  title: str.min(1),
+  notes: str.default(""),
+  priority: z.enum(["low", "medium", "high", "urgent"]).default("medium"),
+  workspaceId: id("ws").nullable().default(null),
+  tags: str.array().default([]),
+  energyLevel: z.enum(["low", "medium", "high"]).default("medium"),
+  cooldownFriendly: bool.default(false),
+  estimatedMinutes: num.nullable().default(null),
+  requiredHost: z.enum(["orca", "desktop"]).nullable().optional(),
+  blocked: bool.optional(),
+});
+const dueDate = time.or(str.date());
+export const Recurrence = z
+  .object({
+    unit: z.enum(["day", "week", "month"]),
+    interval: num.int().min(1).max(365),
+    anchor: dueDate,
+    anchorReminder: time.nullable(),
+    nextIndex: num.int().nonnegative(),
+    // Restore the baseline for fields overridden only in this occurrence.
+    restore: taskFields.partial().optional(),
+  })
+  .passthrough();
+export type RepeatRule = z.infer<typeof Recurrence>;
+
 export const Item = z
   .object({
     ...entity,
     id: id("item"),
     shortCode: str.optional(),
-    title: str.min(1),
-    notes: str.default(""),
+    ...taskFields.shape,
     status: z
       .enum(["inbox", "todo", "in_progress", "done", "archived"])
       .default("inbox"),
-    priority: z.enum(["low", "medium", "high", "urgent"]).default("medium"),
-    workspaceId: id("ws").nullable().default(null),
-    dueAt: time.or(str.date()).nullable().default(null),
+    dueAt: dueDate.nullable().default(null),
     remindAt: time.nullable().default(null),
-    tags: str.array().default([]),
-    energyLevel: z.enum(["low", "medium", "high"]).default("medium"),
-    cooldownFriendly: bool.default(false),
-    estimatedMinutes: num.nullable().default(null),
+    reminder: z
+      .object({
+        snoozedUntil: time.optional(),
+        delivery: z
+          .object({
+            forAt: time,
+            at: time,
+            state: z.enum(["sending", "sent", "failed"]),
+            token: str,
+            host: z.enum(["desktop", "orca"]),
+          })
+          .optional(),
+      })
+      .passthrough()
+      .optional(),
+    recurrence: Recurrence.optional(),
+    occurrences: z
+      .array(
+        z
+          .object({
+            dueAt: dueDate,
+            title: str,
+            at: time,
+            result: z.enum(["done", "skipped"]),
+          })
+          .passthrough(),
+      )
+      .optional(),
     links: z
       .array(
         z

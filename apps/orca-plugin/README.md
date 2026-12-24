@@ -16,14 +16,14 @@ Local-first personal task & project sidebar for **Orca** and the standalone **Qu
 
 ## Permissions Transparency / 权限说明
 
-Quiver only declares the minimum two Orca host capabilities: `storage:own` and `workspace:read`. It runs as a `trusted-worker` solely because Orca's sandboxed UI frames cannot:
+Quiver declares `storage:own`, `workspace:read` and `notifications:show`. Desktop notifications are disabled until you select this Orca installation as the receiver. The trusted worker also handles these local operations.
 1. Read/write your local `~/QuiverTasks` directory (shared with the standalone desktop app, Obsidian, or Syncthing);
 2. Check existence / read `.git/HEAD` branch metadata and launch the OS native opener for local folders/files you explicitly attach to a project;
 3. Call `workspace.list`, `project.list`, and `workspace.open` to link and switch Orca workspaces.
 
 Quiver strictly restricts writes to your configured data directory shard whitelist (`meta.json`, `items/`, `workspaces/`, `conflicts_archive/`). It makes **no network requests**, reads **no credentials or SSH keys**, never runs arbitrary shell commands, and never modifies your terminals or agents.
 
-Quiver 仅申请最小宿主能力（`storage:own` 与 `workspace:read`）。使用 `trusted-worker` 仅用于读写本机任务目录、检查/打开你主动关联到项目的本地资料路径，以及读取/跳转 Orca 工作区；写入严格限制在数据目录白名单内，**不联网、不读取 SSH/凭据、不执行任意命令、不干预终端或智能体**。
+Quiver 申请 `storage:own`、`workspace:read` 和 `notifications:show`。升级时 Orca 可能要求重新授权。系统通知默认关闭，指定本机 Orca 接收提醒后才会发送。`trusted-worker` 还负责读写本机任务目录、检查/打开你主动关联到项目的本地资料路径，以及读取/跳转 Orca 工作区；写入严格限制在数据目录白名单内，**不联网、不读取 SSH/凭据、不执行任意命令、不干预终端或智能体**。
 
 ## Install & Update / 安装与更新
 
@@ -35,6 +35,13 @@ orca plugin update shienaz.quiver-todo
 ```
 
 The plugin and desktop app default to `~/QuiverTasks`. Choose a dedicated data folder in Settings. Exported Markdown includes the full JSON snapshot (including deleted tasks and workspace paths).
+
+## 0.2.4 · 周期任务、基础提醒与手动专注
+
+- **提醒**　展开任务的「提醒、重复、估时与备注」，可独立设置本地提醒时间。在「更多操作 → 提醒与免打扰」中指定唯一接收端和免打扰时段。系统通知默认隐藏标题。打开「任务提醒」可查看清单，点击任务行的提醒可延后 10、30 或 60 分钟。
+- **补提醒**　所选客户端启动时及运行中每 30 秒检查一次。完全退出、休眠和免打扰期间不弹窗，恢复后合并补发。已保存的提醒按绝对时刻触发，跨时区后按当地时间显示。已提交表示客户端接受了请求，系统仍可能屏蔽横幅。发送失败后 5 分钟重试，发送中断后 2 分钟重试。若在提交后、记录结果前意外退出，恢复时可能重复提醒。
+- **周期任务**　按天、周、月设置间隔。完成或跳过只推进一次，保留短编号和历史。日历只显示当前实例。编辑时可选「仅改本次」「仅改后续」「本次及后续」。如只修改后续，新填的日期和提醒时间从下一次生效。按推进设备的本地日历计算，短月取月末，长月恢复原日期。建议两端都升级至 0.2.4 后再使用周期任务。
+- **手动专注**　录入预计分钟和所需精力后，点「专注」选择可用时间、当前精力和冷却期条件。跨项目推荐单项可完成的任务，排除未估时、等待依赖、暂停项目及客户端不匹配的任务。
 
 ## What's New in 0.2.3
 

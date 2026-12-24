@@ -8,6 +8,10 @@ import {
 } from "./calendar";
 
 import {
+  advanceOccurrence,
+  localInput,
+  reminderTime,
+  snooze,
   applyDraftToLatest,
   applySpaceDraftToLatest,
   capture,
@@ -54,8 +58,16 @@ import {
   resourceKindLabels,
   toResourceCheckInput,
 } from "./resume";
+import {
+  focusPicker,
+  reminderLabel,
+  reminderSettings,
+  repeatLabel,
+  taskPlanning,
+} from "./planning";
 import "./style.css";
 import "./projects.css";
+import "./planning.css";
 
 export function mount(host: HostBridge, name: string) {
   const store = new Store(host.storage, name);
@@ -134,6 +146,14 @@ export function mount(host: HostBridge, name: string) {
     workspaceId: "项目",
     tags: "标签",
     cooldownFriendly: "冷却期",
+    estimatedMinutes: "预计分钟",
+    energyLevel: "所需精力",
+    requiredHost: "所需客户端",
+    blocked: "依赖状态",
+    recurrence: "周期规则",
+    occurrences: "周期历史",
+    remindAt: "提醒时间",
+    reminder: "提醒状态",
     status: "状态",
     deletedAt: "删除状态",
   };
@@ -244,7 +264,8 @@ export function mount(host: HostBridge, name: string) {
       if (link) next.bindings = [...next.bindings, binding(link)];
       return next;
     };
-    const draftText = () => [title.value, codePrefix.value, goal.value].join("\n");
+    const draftText = () =>
+      [title.value, codePrefix.value, goal.value].join("\n");
     if (w) {
       saveSpaceWithConflict(
         w,
@@ -726,10 +747,9 @@ export function mount(host: HostBridge, name: string) {
     const listWrap: HTMLElement[] = [];
     const stillDone = Boolean(
       completedTask &&
-        data.items.some(
-          (t) =>
-            t.id === completedTask.id && !t.deletedAt && t.status === "done",
-        ),
+      data.items.some(
+        (t) => t.id === completedTask.id && !t.deletedAt && t.status === "done",
+      ),
     );
     const autoRecordDone = stillDone ? completedTask?.title : undefined;
     const failure = el("aside");
@@ -1188,9 +1208,8 @@ export function mount(host: HostBridge, name: string) {
           dialog.inert = false;
         }
       };
-      const openNow = btn(
-        "直接打开（保持当前分支 " + detected + "）",
-        () => runChoice(() => doOpen()),
+      const openNow = btn("直接打开（保持当前分支 " + detected + "）", () =>
+        runChoice(() => doOpen()),
       );
       openNow.className = "primary";
       choices("分支已变化 · 不会自动切换", [
@@ -1837,7 +1856,9 @@ export function mount(host: HostBridge, name: string) {
       resHead.append(btn("＋ 添加资料", () => addOrEditResource(w)));
     detail.append(resHead);
     if (!localResources.length) {
-      detail.append(el("small", "可关联本机目录、仓库、笔记或链接，便于继续工作"));
+      detail.append(
+        el("small", "可关联本机目录、仓库、笔记或链接，便于继续工作"),
+      );
     } else {
       scheduleResourceCheck(w);
       for (const ref of localResources) {
@@ -2104,6 +2125,8 @@ export function mount(host: HostBridge, name: string) {
       } else controls.append(cold);
     } else controls.append(el("small", "回收站"));
     if (filter && !controls.contains(cold)) controls.append(cold);
+    if (!selecting && !trash && !dayFilter && view !== "ddl")
+      controls.append(btn("专注", openFocus));
     if (selecting) {
       const move = btn("移入项目", moveSelection);
       move.disabled = !selected.size || !projects().length;
@@ -2353,6 +2376,36 @@ export function mount(host: HostBridge, name: string) {
       const arr = Array.isArray(value) ? value : [];
       return arr.length ? arr.map((t) => "#" + t).join(" ") : "（无）";
     }
+    if (field === "recurrence") {
+      const rule = value as NonNullable<Task["recurrence"]>;
+      return [
+        repeatLabel(rule),
+        rule.anchor,
+        rule.anchorReminder,
+        rule.restore && JSON.stringify(rule.restore),
+      ]
+        .filter(Boolean)
+        .join(" · ");
+    }
+    if (field === "occurrences" && Array.isArray(value))
+      return value.length + " 次";
+    if (field === "remindAt")
+      return localInput(String(value)).replace("T", " ");
+    if (field === "reminder") {
+      const state = value as NonNullable<Task["reminder"]>;
+      return state.delivery
+        ? { sending: "发送中", sent: "已提交", failed: "发送失败" }[
+            state.delivery.state
+          ]
+        : state.snoozedUntil
+          ? "延后至 " + localInput(state.snoozedUntil)
+          : "待提醒";
+    }
+    if (field === "energyLevel")
+      return { low: "低", medium: "中", high: "高" }[
+        value as Task["energyLevel"]
+      ];
+    if (field === "blocked") return value ? "等待依赖" : "可开始";
     if (field === "cooldownFriendly") return value ? "是" : "否";
     if (field === "status") {
       const map: Record<string, string> = {
@@ -2402,6 +2455,7 @@ export function mount(host: HostBridge, name: string) {
       el("h3", title),
       ...fields.map((f) => {
         if (
+          f.classList.contains("plan-hint") ||
           f instanceof HTMLLabelElement ||
           f instanceof HTMLFieldSetElement ||
           f instanceof HTMLDetailsElement ||
@@ -2537,7 +2591,8 @@ export function mount(host: HostBridge, name: string) {
     priority.title = "优先级";
     for (const [value, text] of Object.entries(priorities))
       priority.add(new Option(text, value, false, value === i.priority));
-    extra.append(el("summary", "更多选项 · 备注、标签、冷却期"));
+    const planning = taskPlanning(i, data.meta.preferences.reminders);
+    extra.append(el("summary", "提醒、重复、估时与备注"), ...planning.fields);
     for (const field of [notes, tags]) {
       const wrap = el("label", field.placeholder);
       wrap.append(field);
@@ -2561,7 +2616,7 @@ export function mount(host: HostBridge, name: string) {
 
     const buildDraft = (): Task => {
       const source = base?.record ?? i;
-      return {
+      return planning.apply(source, {
         ...source,
         title: title.value.trim(),
         priority: priority.value as Task["priority"],
@@ -2579,15 +2634,27 @@ export function mount(host: HostBridge, name: string) {
               ? ("todo" as const)
               : ("inbox" as const)
             : source.status,
-      };
+      });
     };
 
     const draftText = () => {
-      const d = buildDraft();
+      let d: Task;
+      try {
+        d = buildDraft();
+      } catch {
+        return [title.value, due.value(), tags.value, notes.value]
+          .filter(Boolean)
+          .join("\n");
+      }
       return [
-        "标题: " + d.title,
+        "标题: " + title.value,
         d.dueAt ? "截止: " + d.dueAt : "",
         "优先级: " + priorities[d.priority],
+        d.remindAt ? "提醒 " + localInput(d.remindAt) : "",
+        d.recurrence ? repeatLabel(d.recurrence) : "",
+        d.estimatedMinutes
+          ? d.estimatedMinutes + " 分钟 / " + d.energyLevel
+          : "",
         d.tags.length ? "标签: " + d.tags.join(", ") : "",
         d.notes ? "备注:\n" + d.notes : "",
       ]
@@ -2608,6 +2675,7 @@ export function mount(host: HostBridge, name: string) {
       tags.value = latest.tags.join(", ");
       priority.value = latest.priority;
       flag.checked = latest.cooldownFriendly;
+      planning.reset(latest);
       fillWorkspaceSelect(latest.workspaceId);
       const nextDue = datePicker(latest.dueAt);
       due.group.replaceWith(nextDue.group);
@@ -2634,6 +2702,22 @@ export function mount(host: HostBridge, name: string) {
         dueAt: d.dueAt,
         tags: d.tags,
         cooldownFriendly: d.cooldownFriendly,
+        estimatedMinutes: d.estimatedMinutes,
+        energyLevel: d.energyLevel,
+        requiredHost: d.requiredHost,
+        blocked: d.blocked,
+        remindAt: d.remindAt,
+        ...(d.recurrence && d.dueAt
+          ? {
+              recurrence: {
+                unit: d.recurrence.unit,
+                interval: d.recurrence.interval,
+                nextIndex: 1,
+                anchor: d.dueAt,
+                anchorReminder: d.remindAt,
+              },
+            }
+          : {}),
         lastModifiedBy: name,
       });
       close();
@@ -2833,7 +2917,14 @@ export function mount(host: HostBridge, name: string) {
 
     modal(
       creating ? "添加任务" : "编辑任务",
-      [...(codeBar ? [codeBar] : []), title, due.group, pair, extra],
+      [
+        ...(codeBar ? [codeBar] : []),
+        title,
+        due.group,
+        pair,
+        planning.scopeLabel,
+        extra,
+      ],
       async () => {
         const task = buildDraft();
         if (creating) {
@@ -2873,6 +2964,46 @@ export function mount(host: HostBridge, name: string) {
 
   function isNear(day: string) {
     return remaining(day) <= data.meta.preferences.ddlSoonDays;
+  }
+
+  async function advance(i: Task, result: "done" | "skipped") {
+    const { record } = await store.update(
+      store.baselineOf(i),
+      advanceOccurrence(i, result),
+    );
+    await refreshAfterSave();
+    notify(
+      (result === "done" ? "本次已完成" : "已跳过本次") +
+        " · 下次 " +
+        localDay(record.dueAt!),
+      async () => {
+        await store.update(store.baselineOf(record), i);
+        await refreshAfterSave();
+      },
+    );
+  }
+
+  function later(i: Task) {
+    const failure = el("aside");
+    const ahead = Date.parse(reminderTime(i)!) > Date.now();
+    const options = [10, 30, 60].map((minutes) =>
+      btn(
+        ahead ? "延后 " + minutes + " 分钟" : minutes + " 分钟后提醒",
+        async () => {
+          for (const b of options) b.disabled = true;
+          try {
+            await store.update(store.baselineOf(i), snooze(i, minutes));
+            dialog.close();
+            notify("已延后 " + minutes + " 分钟");
+            await refreshAfterSave();
+          } catch (e) {
+            failure.textContent = String(e);
+            for (const b of options) b.disabled = false;
+          }
+        },
+      ),
+    );
+    choices("稍后提醒", [el("small", i.title), ...options, failure]);
   }
 
   function row(i: Task) {
@@ -2948,6 +3079,10 @@ export function mount(host: HostBridge, name: string) {
         const becomingDone = check.checked;
         let savedRecord: Task = i;
         try {
+          if (becomingDone && i.recurrence) {
+            await advance(i, "done");
+            return;
+          }
           const saved = await store.update(base, {
             ...i,
             status: becomingDone ? "done" : i.workspaceId ? "todo" : "inbox",
@@ -3040,7 +3175,29 @@ export function mount(host: HostBridge, name: string) {
       tagEl.title = "#" + tag;
       meta.append(tagEl);
     }
+    if (i.estimatedMinutes)
+      meta.append(el("span", i.estimatedMinutes + " 分钟"));
+    if (i.blocked) meta.append(el("span", "等待依赖"));
     if (meta.children.length) box.append(meta);
+    if ((i.recurrence || i.remindAt) && i.status !== "done" && !selecting) {
+      const plan = el("small");
+      plan.className = "plan-actions";
+      if (i.recurrence) {
+        const skip = btn(repeatLabel(i.recurrence) + " · 跳过本次", () =>
+          ask("跳过本次", i.title + " 将进入下一个周期。", "跳过本次", () =>
+            advance(i, "skipped"),
+          ),
+        );
+        plan.append(skip);
+      }
+      if (i.remindAt) {
+        const alarm = btn(reminderLabel(i), () => later(i));
+        alarm.title = "稍后提醒";
+        alarm.setAttribute("aria-label", "稍后提醒 " + i.title);
+        plan.append(alarm);
+      }
+      box.append(plan);
+    }
     const rank = el("small", priorities[i.priority]);
     rank.className = "rank " + i.priority;
     rank.title = "优先级 · " + priorities[i.priority];
@@ -3552,7 +3709,59 @@ export function mount(host: HostBridge, name: string) {
     sortSection.append(b);
   }
 
+  function openFocus() {
+    choices("手动专注", [
+      focusPicker(data, name, filter, (id) => {
+        dialog.close();
+        openCalendarTask(id);
+      }),
+    ]);
+  }
+
+  function reminderList() {
+    const activeProjects = new Set(projects().map((w) => w.id));
+    const tasks = data.items.filter(
+      (t) =>
+        t.remindAt &&
+        !t.deletedAt &&
+        !["done", "archived"].includes(t.status) &&
+        (!t.workspaceId || activeProjects.has(t.workspaceId)),
+    );
+    tasks.sort(
+      (a, b) => Date.parse(reminderTime(a)!) - Date.parse(reminderTime(b)!),
+    );
+    const rows = tasks.map((t) => {
+      const button = btn("", () => {
+        dialog.close();
+        openCalendarTask(t.id);
+      });
+      button.className = "reminder-row";
+      button.append(el("span", t.title), el("small", reminderLabel(t)));
+      return button;
+    });
+    choices("任务提醒", rows.length ? rows : [el("p", "暂无提醒")]);
+  }
+
+  async function openReminders() {
+    if (!host.reminderDevice) throw Error("当前宿主不支持提醒");
+    const device = await host.reminderDevice();
+    const prefs = data.meta.preferences.reminders;
+    const settings = reminderSettings(prefs, device);
+    modal("提醒与免打扰", settings.fields, async () => {
+      const value = settings.value();
+      await store.updateMeta((m) => {
+        if (JSON.stringify(m.preferences.reminders) !== JSON.stringify(prefs))
+          throw Error("提醒设置已在另一端更改，请刷新后重试");
+        return { ...m, preferences: { ...m.preferences, reminders: value } };
+      });
+      notify(value.receiver ? "已保存提醒设置" : "已关闭通知");
+    });
+  }
+
   menu.append(
+    btn("手动专注", openFocus),
+    btn("任务提醒", reminderList),
+    btn("提醒与免打扰", openReminders),
     btn("新建项目", () => projectEdit()),
     btn("新建领域", addDomain),
     ...(host.context ? [btn("当前 Orca 工作区", contextMenu)] : []),

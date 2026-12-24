@@ -19,6 +19,7 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Manager,
 };
+use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 struct State {
@@ -494,6 +495,16 @@ async fn pick_file(window: tauri::WebviewWindow) -> Option<String> {
 }
 
 #[tauri::command]
+fn notify_reminder(app: AppHandle, body: String) -> Result<(), String> {
+    app.notification()
+        .builder()
+        .title("Quiver")
+        .body(body)
+        .show()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn local(
     app: AppHandle,
     state: tauri::State<'_, Mutex<State>>,
@@ -566,6 +577,7 @@ fn main() {
     }
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _, e| {
@@ -592,6 +604,13 @@ fn main() {
                 eprintln!("{e}")
             }
             a.manage(Mutex::new(setup_state(a, root, key.into())?));
+            // Use the native clock even when the webview is hidden in the tray.
+            // On resume a single tick checks all elapsed deadlines.
+            let heartbeat = a.clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(30));
+                let _ = heartbeat.emit("reminder-tick", ());
+            });
             let display = MenuItem::with_id(a, "show", "显示", true, None::<&str>)?;
             let hide = MenuItem::with_id(a, "hide", "隐藏", true, None::<&str>)?;
             let quit = MenuItem::with_id(a, "quit", "退出", true, None::<&str>)?;
@@ -629,7 +648,7 @@ fn main() {
                 let _ = w.hide();
             }
         })
-        .invoke_handler(tauri::generate_handler![local, pick_folder, pick_file])
+        .invoke_handler(tauri::generate_handler![local, pick_folder, pick_file, notify_reminder])
         .run(tauri::generate_context!())
         .expect("Quiver startup")
 }
