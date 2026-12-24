@@ -3,9 +3,9 @@
   "manifestVersion": 2,
   "id": "quiver-todo",
   "name": "Quiver Todo",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "license": "MIT",
-  "description": "Local-first personal task and project sidebar for Orca and desktop — resume last work context, multi-workspace bindings, readable task codes, local calendar deadlines, inbox triage and cross-process safe sync.",
+  "description": "Local-first task and project sidebar for Orca and desktop with recurring tasks, opt-in reminders, manual focus, project context, calendar deadlines and cross-process sync.",
   "author": {
     "name": "Shienaz"
   },
@@ -112,6 +112,9 @@
     },
     {
       "kind": "workspace:read"
+    },
+    {
+      "kind": "notifications:show"
     }
   ]
 }
