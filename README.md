@@ -39,6 +39,10 @@ orca plugin update shienaz.quiver-todo
 
 The plugin and desktop app default to `~/QuiverTasks`. Choose a dedicated data folder in Settings. Exported Markdown includes the full JSON snapshot (including deleted tasks and workspace paths).
 
+## 0.3.1 · 实际专注记录同步（配合桌面端 0.3.1 液态玻璃主挂件与番茄钟）
+
+- **实际专注时长同步**：在任务编辑弹窗「提醒、重复、估时与备注」中新增「实际专注（分钟，可手动校正）」，与桌面端 0.3.1 液态玻璃主挂件内置番茄钟自动累加的 `actualMinutes` / `focusSessions` 双向兼容并纳入 3-way 冲突合并（继续保持 `schemaVersion: 1` 与零新增权限）。
+
 ## 0.3.0 · Obsidian 只读索引与原文跳转
 
 - **自选目录与私密隔离**　在「更多操作 → Obsidian 笔记索引」或项目详情「Obsidian 索引目录」中添加允许扫描的本地目录，并可配置排除子目录（如 `Private, 日记`）。只读解析 Markdown 任务行（自动跳过 frontmatter、代码块、HTML 注释、`.obsidian`/`.git`/`.trash`、排除目录及越界软链），**绝不修改任何原笔记文件**。
