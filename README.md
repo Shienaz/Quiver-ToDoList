@@ -23,6 +23,7 @@
 
 ## Highlights
 
+- **Apple-Style Transparent Liquid Glass Desktop Widget (`0.3.1`)** — Standalone Desktop eliminates the redundant legacy workbench window and lives directly as a unified transparent **Apple Liquid Glass** primary widget (`392×620`, no light/dark split: always-translucent neutral refraction that never turns opaque on focus loss, adjustable veil `8%–55%`, one-click Ink Inversion `浅色白字 / 深色墨字` for any wallpaper, plus an optional high-contrast solid fallback). The widget lives exclusively in the system tray (hidden from taskbar & `Alt+Tab`), stays immune to `Win+D`, `Win+M`, and Aero Peek, and supports 3 window layers (**Always on Top**, **Normal**, and **Always on Bottom** pinned to the desktop wallpaper). All daily work is fused cleanly inside the widget with enlarged desktop typography, a floating Liquid Glass bottom dock (`今日 / 番茄 / 项目 / 收集箱`), on-demand expandable glass drawers (compact week/month calendar, manual focus recommender, search, overdue/cooldown filters), and in-place glass subpages (full task editor with recurrence/reminders/actual focus/3-way conflict merge, project detail with Resume Last Work & Git branch-drift safe resource launcher, Obsidian verified note jump, embedded Pomodoro Studio, Mini Floating Pill `M`, Privacy Blur `P`, Click-Through Lock `Alt+Shift+L`, and clipboard quick-capture). Only low-frequency system controls (appearance/docking/layer, Obsidian scan & import, reminder DND, data folder/shortcut, trash, backup) live in a lightweight native **Settings** window (`460×650`).
 - **Obsidian read-only index & note jump (`0.3.0`)** — Pick specific Obsidian folders (with optional private subdirectory exclusions), scan Markdown task lines read-only without ever writing IDs or modifying original notes, selectively import tasks into Quiver, and jump back to the original note with SHA-256 verification and safe relocation prompts (never mis-jumping on renamed or same-named files).
 - **Reminders and recurring tasks (`0.2.4`)** — Choose one installation for notifications, defer them overnight, and snooze an individual reminder. Complete or skip a single occurrence without shifting the rest of a series.
 - **Manual focus (`0.2.4`)** — Find a task that fits your time, energy and current client, with an optional cooldown filter. No external API or quota detection.
@@ -88,6 +89,20 @@ Quiver-ToDoList/
 
 ## Release Notes
 
+### 0.3.1 · Apple-Style Transparent Liquid Glass Primary Widget, Desktop Layer & Pomodoro Studio
+
+- **Unified Transparent Apple Liquid Glass (No Light/Dark Split)**: Desktop drops separate Light/Dark themes in favor of a clear neutral refractive Liquid Glass surface (Windows 11 DWM native rounded corners + always-translucent `SetWindowCompositionAttribute(ACCENT_ENABLE_ACRYLICBLURBEHIND)` neutral real-time Gaussian blur that stays crystal-clear even when unfocused or while Settings is open; macOS 26 `LiquidGlassClear` / always-active `HudWindow` fallback; layered top-left caustic sheen, bottom-right prism refraction, specular bevels, and floating pill lenses). Includes enlarged desktop typography (`16.5px` base), a live glass-veil slider (`8%–55%`, default `18%`), one-click **Ink Inversion** (`浅色白字 / 深色墨字`) for dark, colorful, or pure-white wallpapers, and a **高对比纯色兜底** fallback toggle.
+- **True Desktop Widget Shell Behavior**:
+  - **System Tray Only**: Main widget stays hidden from the Windows taskbar and `Alt+Tab` (`skipTaskbar` + `WS_EX_TOOLWINDOW`), living cleanly in the system tray while Settings opens as a regular utility window.
+  - **Immune to `Win+D`, `Win+M` & Aero Peek**: Anchored via desktop shell owner (`Progman` / `SHELLDLL_DefView`) with `DWMWA_EXCLUDED_FROM_PEEK` and non-minimizable chrome so Show Desktop never hides or disturbs the widget.
+  - **3-Level Window Layer (`始终置顶 / 常规层级 / 始终置于最底端`)**: Pin above all apps, behave as a normal window, or lock permanently at the bottom desktop layer above the wallpaper (`HWND_BOTTOM` / desktop level) so clicking or typing never covers other applications.
+- **Single-Widget Daily Flow (Legacy Workbench Eliminated)**: All 6 daily capabilities live inside the `392×620` resizable Liquid Glass widget:
+  - **Floating Glass Navigation Dock**: `今日 / 番茄 / 项目 / 收集箱` with an instant quick-capture pill (`今日/收集箱` + one-click clipboard capture) above it.
+  - **Minimal Today + On-Demand Glass Drawers**: Single-line DDL / Next-Step strip plus collapsible glass drawers for compact week/month calendar, manual focus recommender, inline search (`Ctrl+F`), and overdue/cooldown filters.
+  - **In-Place Glass Subpages**: Clicking a task or project replaces the top drag bar with a draggable `← 返回` subpage header for full task editing (due date, priority, tags, Obsidian verified note jump, recurrence/reminders/estimate/actual focus calibration, 3-way conflict merge) and project detail (`继续上次工作`, local resource check & `.git/HEAD` branch-drift safe launcher, inline project task capture).
+  - **Embedded Pomodoro Studio & Desktop Controls**: Drift-free timer (25/5, 50/10, 15/3, custom) syncing countdowns to tray tooltip, logging `actualMinutes` & `focusSessions` (`schemaVersion: 1`, shared with Orca), plus **Mini Floating Pill** (`M`, `360×62`), **Privacy Blur** (`P`), **Click-Through Lock** (`Alt+Shift+L`), edge docking, and off-screen monitor recovery.
+- **Lightweight Native Settings Window**: Replaces the old workbench with a clean `460×650` native utility window (4 tabs: `外观与停靠`, `Obsidian`, `提醒免打扰`, `数据与系统` with trash recovery and snapshot import/export). Orca's sidebar remains 100% isolated with zero extra permissions and a smaller bundle.
+
 ### 0.3.0 · Obsidian read-only index & original-note jump
 
 - **Scoped Read-Only Indexing**: Open **更多操作 → Obsidian 笔记索引** or a project's **Obsidian 索引目录** section to pick specific local folders and optionally list excluded private subdirectories (e.g. `Private, 日记`). Quiver scans Markdown task lines strictly read-only — it skips frontmatter, fenced code blocks, HTML comments, `.obsidian`/`.git`/`.trash`/`node_modules`, excluded paths, and escaping symlinks, and **never writes IDs or modifies original note files** (file SHA-256 remains unchanged).
@@ -149,6 +164,7 @@ node --import tsx scripts/sidebar-projects.mjs
 node --import tsx scripts/sidebar-resume.mjs
 node --import tsx scripts/sidebar-planning.mjs
 node --import tsx scripts/sidebar-obsidian.mjs
+node --import tsx scripts/sidebar-desktop.mjs
 cargo build --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
 node --import tsx scripts/cross-process-race.mjs
 node --import tsx scripts/obsidian-parity.mjs

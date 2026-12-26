@@ -65,6 +65,7 @@ export function reminderLabel(t: Task) {
 
 export function taskPlanning(original: Task, prefs?: ReminderPrefs) {
   const minutes = input("number"),
+    actual = input("number"),
     level = select(energy),
     unit = select({ "": "不重复", day: "按天", week: "按周", month: "按月" }),
     interval = input("number"),
@@ -77,6 +78,8 @@ export function taskPlanning(original: Task, prefs?: ReminderPrefs) {
       following: "本次及后续",
     });
   minutes.placeholder = "未估时";
+  actual.min = "0";
+  actual.placeholder = "未记录";
   interval.max = "365";
   const scopeLabel = label("修改范围", scope);
   const preview = hint("");
@@ -92,6 +95,7 @@ export function taskPlanning(original: Task, prefs?: ReminderPrefs) {
   const history = hint("");
   const fields = [
     pair(label("预计分钟", minutes), label("所需精力", level)),
+    label("实际专注（分钟，可手动校正）", actual),
     pair(label("重复", unit), label("间隔", interval)),
     label("提醒时间（本地）", alarm),
     note,
@@ -108,6 +112,7 @@ export function taskPlanning(original: Task, prefs?: ReminderPrefs) {
   unit.onchange = sync;
   function reset(t: Task) {
     minutes.value = t.estimatedMinutes?.toString() ?? "";
+    actual.value = t.actualMinutes !== undefined ? String(t.actualMinutes) : "";
     level.value = t.energyLevel;
     unit.value = t.recurrence?.unit ?? "";
     interval.value = String(t.recurrence?.interval ?? 1);
@@ -169,6 +174,11 @@ export function taskPlanning(original: Task, prefs?: ReminderPrefs) {
         ...draft,
         remindAt,
         estimatedMinutes: minutes.value ? minutes.valueAsNumber : null,
+        actualMinutes: actual.value
+          ? Math.max(0, Math.round(actual.valueAsNumber))
+          : base.actualMinutes === undefined
+            ? undefined
+            : 0,
         energyLevel: level.value as Task["energyLevel"],
         requiredHost: (host.value ||
           (base.requiredHost === undefined

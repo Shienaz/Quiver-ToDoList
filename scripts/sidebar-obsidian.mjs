@@ -25,7 +25,8 @@ const fileSha = async (p) =>
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 const errors = [];
 try {
-  for (const desktop of [false, true]) {
+  // Orca sidebar regression (Desktop Obsidian Scan/Import/Verify/Jump are tested in sidebar-desktop.mjs)
+  for (const desktop of [false]) {
     const vaultTmp = await mkdtemp(join(tmpdir(), "quiver-030-ui-"));
     try {
       const vault = join(vaultTmp, "PaperVault");

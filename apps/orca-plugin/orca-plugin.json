@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "quiver-todo",
   "name": "Quiver Todo",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "license": "MIT",
   "description": "Local-first task and project sidebar for Orca and desktop with read-only Obsidian note indexing, recurring tasks, opt-in reminders, manual focus, project context, calendar deadlines and cross-process sync.",
   "author": {

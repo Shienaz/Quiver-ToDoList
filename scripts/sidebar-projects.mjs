@@ -43,7 +43,8 @@ try {
   const initial = await raw();
   const memory = new Map();
   let active = "host0";
-  for (const desktop of [false, true]) {
+  // Orca sidebar regression (Desktop now lives in Apple Liquid Glass Widget, tested by sidebar-desktop.mjs)
+  for (const desktop of [false]) {
     const page = await browser.newPage({
       viewport: { width: 370, height: 700 },
     });

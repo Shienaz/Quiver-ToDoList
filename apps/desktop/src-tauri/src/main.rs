@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod desktop;
 mod obsidian;
 mod storage;
 
@@ -26,6 +27,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 struct State {
     root: PathBuf,
     key: String,
+    prefs: desktop::DesktopPrefs,
     _watch: RecommendedWatcher,
 }
 
@@ -363,7 +365,12 @@ fn read_all_shards(root: &Path) -> ResultQ<Value> {
     }))
 }
 
-fn setup_state(a: &AppHandle, root: PathBuf, key: String) -> ResultQ<State> {
+fn setup_state(
+    a: &AppHandle,
+    root: PathBuf,
+    key: String,
+    prefs: desktop::DesktopPrefs,
+) -> ResultQ<State> {
     if !root.is_absolute() {
         return Err("absolute path required".into());
     }
@@ -385,6 +392,7 @@ fn setup_state(a: &AppHandle, root: PathBuf, key: String) -> ResultQ<State> {
     Ok(State {
         root,
         key,
+        prefs,
         _watch: watch,
     })
 }
@@ -453,37 +461,311 @@ fn perform_file_op(
     }
 }
 
-fn perform_state_op(a: &AppHandle, s: &mut State, op: &str, p: &str, v: &str) -> ResultQ<Value> {
+static PERSIST_MUTEX: Mutex<()> = Mutex::new(());
+
+fn schedule_persist_settings(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _io_guard = match PERSIST_MUTEX.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        let snap = {
+            let state = app.state::<Mutex<State>>();
+            let Ok(s) = state.lock() else {
+                return;
+            };
+            (s.root.clone(), s.key.clone(), s.prefs.clone())
+        };
+        if let Ok(cfg) = config(&app) {
+            let _ = desktop::persist_settings(&cfg, &snap.0, &snap.1, &snap.2);
+        }
+    });
+}
+
+/// Applies widget geometry/state WITHOUT holding `Mutex<State>` across any Tauri/Win32 window
+/// call (preventing AB-BA / reentrant deadlocks when `SetWindowPos` synchronously fires
+/// `WindowEvent::Resized` / `Moved` / `Focused` on the Windows GUI thread).
+fn apply_widget_bounds_off_lock(
+    app: &AppHandle,
+    state: &Mutex<State>,
+    dock_corner: Option<&str>,
+    apply_material: bool,
+    reveal_and_focus: bool,
+) -> desktop::DesktopPrefs {
+    let mut prefs = match state.lock() {
+        Ok(s) => s.prefs.clone(),
+        Err(e) => e.into_inner().prefs.clone(),
+    };
+    if let Some(w) = app.get_webview_window("main") {
+        desktop::apply_widget_window(&w, &mut prefs, dock_corner, false, apply_material);
+        if reveal_and_focus {
+            let _ = w.show();
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+        }
+    }
+    let final_prefs = {
+        let mut s = match state.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        if !prefs.mini_pill {
+            s.prefs.widget_bounds = prefs.widget_bounds;
+        }
+        s.prefs.clone()
+    };
+    schedule_persist_settings(app);
+    desktop::emit_desktop_state(app, &final_prefs);
+    final_prefs
+}
+
+fn perform_state_op(
+    a: &AppHandle,
+    caller: &str,
+    state: &Mutex<State>,
+    op: &str,
+    p: &str,
+    v: &str,
+) -> ResultQ<Value> {
+    let surface = if caller == "settings" {
+        "settings"
+    } else {
+        "widget"
+    };
     match op {
-        "settings" => Ok(json!({"root": s.root, "shortcut": s.key})),
+        "settings" => {
+            let s = state.lock().map_err(|_| "state")?;
+            Ok(json!({"root": s.root, "shortcut": s.key}))
+        }
         "configure" => {
             let p = p.trim();
-            let next = setup_state(a, p.into(), v.into())?;
+            let (old_key, prefs) = {
+                let s = state.lock().map_err(|_| "state")?;
+                (s.key.clone(), s.prefs.clone())
+            };
+            let next = setup_state(a, p.into(), v.into(), prefs.clone())?;
             let hot = a.global_shortcut();
-            if v != s.key {
+            if v != old_key {
                 hot.register(v)?;
             }
-            if let Err(e) = atomic_with_lock(
-                &config(a)?,
-                &json!({"root": p, "shortcut": v}).to_string(),
-                LockConfig::default(),
-            ) {
-                if v != s.key {
+            if let Err(e) = desktop::persist_settings(&config(a)?, Path::new(p), v, &prefs) {
+                if v != old_key {
                     let _ = hot.unregister(v);
                 }
                 return Err(e);
             }
-            if v != s.key {
-                let _ = hot.unregister(s.key.as_str());
+            if v != old_key {
+                let _ = hot.unregister(old_key.as_str());
             }
-            *s = next;
+            {
+                let mut s = state.lock().map_err(|_| "state")?;
+                *s = next;
+            }
+            // Refresh both windows if data directory changed.
+            let _ = a.emit("changed", ());
             Ok(Value::Null)
         }
         "pin" => {
+            let target_label = if caller == "settings" {
+                "settings"
+            } else {
+                "main"
+            };
+            let w = a.get_webview_window(target_label).ok_or("window")?;
+            if target_label == "main" {
+                let (on, prefs) = {
+                    let mut s = state.lock().map_err(|_| "state")?;
+                    let next_top = !s.prefs.is_pinned();
+                    s.prefs.window_layer = if next_top { "top" } else { "normal" }.into();
+                    (next_top, s.prefs.clone())
+                };
+                desktop::apply_window_layer(&w, &prefs.window_layer);
+                schedule_persist_settings(a);
+                desktop::emit_desktop_state(a, &prefs);
+                Ok(json!(on))
+            } else {
+                let on = !w.is_always_on_top()?;
+                w.set_always_on_top(on)?;
+                Ok(json!(on))
+            }
+        }
+        "setWindowLayer" => {
+            let layer = desktop::normalize_window_layer(Some(p));
+            let prefs = {
+                let mut s = state.lock().map_err(|_| "state")?;
+                s.prefs.window_layer = layer.clone();
+                s.prefs.clone()
+            };
+            if let Some(w) = a.get_webview_window("main") {
+                desktop::apply_window_layer(&w, &layer);
+            }
+            schedule_persist_settings(a);
+            desktop::emit_desktop_state(a, &prefs);
+            Ok(prefs.state_json(surface))
+        }
+        "desktopState" => {
+            let s = state.lock().map_err(|_| "state")?;
+            Ok(s.prefs.state_json(surface))
+        }
+        "focusWidget" => {
+            if let Some(w) = a.get_webview_window("main") {
+                desktop::ensure_widget_shell_behavior(&w);
+                let _ = w.show();
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+            Ok(Value::Null)
+        }
+        "openSettings" => {
+            desktop::open_or_focus_settings(a, p)?;
+            Ok(Value::Null)
+        }
+        "setMiniPill" => {
+            let enabled = p == "true" || v == "true";
             let w = a.get_webview_window("main").ok_or("window")?;
-            let on = !w.is_always_on_top()?;
-            w.set_always_on_top(on)?;
-            Ok(json!(on))
+            let cur_bounds = if enabled {
+                desktop::capture_window_bounds(&w, false)
+            } else {
+                None
+            };
+            {
+                let mut s = state.lock().map_err(|_| "state")?;
+                if !s.prefs.mini_pill && enabled {
+                    if let Some(cur) = cur_bounds {
+                        s.prefs.widget_bounds = Some(cur);
+                    }
+                }
+                s.prefs.mini_pill = enabled;
+            }
+            let prefs = apply_widget_bounds_off_lock(a, state, None, false, false);
+            Ok(prefs.state_json(surface))
+        }
+        "setInk" => {
+            let prefs = {
+                let mut s = state.lock().map_err(|_| "state")?;
+                s.prefs.ink = desktop::normalize_ink(Some(p));
+                s.prefs.clone()
+            };
+            schedule_persist_settings(a);
+            desktop::emit_desktop_state(a, &prefs);
+            Ok(prefs.state_json(surface))
+        }
+        "setSolidFallback" => {
+            let enabled = p == "true" || v == "true";
+            let prefs = {
+                let mut s = state.lock().map_err(|_| "state")?;
+                s.prefs.solid_fallback = enabled;
+                s.prefs.clone()
+            };
+            if let Some(w) = a.get_webview_window("main") {
+                desktop::apply_glass_material(&w, prefs.solid_fallback);
+            }
+            schedule_persist_settings(a);
+            desktop::emit_desktop_state(a, &prefs);
+            Ok(prefs.state_json(surface))
+        }
+        "setGlassOpacity" => {
+            let prefs = {
+                let mut s = state.lock().map_err(|_| "state")?;
+                if let Ok(n) = p.parse::<u64>() {
+                    s.prefs.glass_opacity = desktop::clamp_glass_opacity(n);
+                }
+                s.prefs.clone()
+            };
+            schedule_persist_settings(a);
+            desktop::emit_desktop_state(a, &prefs);
+            Ok(prefs.state_json(surface))
+        }
+        "setClickThrough" => {
+            let enabled = p == "true" || v == "true";
+            let prefs = {
+                let mut s = state.lock().map_err(|_| "state")?;
+                s.prefs.click_through = enabled;
+                s.prefs.clone()
+            };
+            if let Some(w) = a.get_webview_window("main") {
+                let _ = w.set_ignore_cursor_events(enabled);
+                desktop::ensure_widget_shell_behavior(&w);
+            }
+            desktop::emit_desktop_state(a, &prefs);
+            Ok(prefs.state_json(surface))
+        }
+        "setPrivacyBlur" => {
+            let enabled = p == "true" || v == "true";
+            let prefs = {
+                let mut s = state.lock().map_err(|_| "state")?;
+                s.prefs.privacy_blur = enabled;
+                s.prefs.clone()
+            };
+            schedule_persist_settings(a);
+            desktop::emit_desktop_state(a, &prefs);
+            Ok(prefs.state_json(surface))
+        }
+        "dockWindow" => {
+            let corner = match p {
+                "top-left" => "top-left",
+                "bottom-right" => "bottom-right",
+                "center" => "center",
+                _ => "top-right",
+            };
+            let prefs = apply_widget_bounds_off_lock(a, state, Some(corner), false, true);
+            Ok(prefs.state_json(surface))
+        }
+        "resetPosition" => {
+            {
+                let mut s = state.lock().map_err(|_| "state")?;
+                s.prefs.click_through = false;
+                s.prefs.mini_pill = false;
+                s.prefs.widget_bounds = None;
+            }
+            let prefs = apply_widget_bounds_off_lock(a, state, Some("top-right"), false, true);
+            Ok(prefs.state_json(surface))
+        }
+        "startDrag" => {
+            let target_label = if caller == "settings" {
+                "settings"
+            } else {
+                "main"
+            };
+            let w = a.get_webview_window(target_label).ok_or("window")?;
+            w.start_dragging()?;
+            Ok(Value::Null)
+        }
+        "hideWindow" => {
+            let target_label = if caller == "settings" {
+                "settings"
+            } else {
+                "main"
+            };
+            let w = a.get_webview_window(target_label).ok_or("window")?;
+            if target_label == "main" {
+                let cur = desktop::capture_window_bounds(&w, false);
+                if let Some(cur) = cur {
+                    if let Ok(mut s) = state.lock() {
+                        if !s.prefs.mini_pill {
+                            s.prefs.widget_bounds = Some(cur);
+                        }
+                    }
+                }
+                schedule_persist_settings(a);
+            }
+            w.hide()?;
+            Ok(Value::Null)
+        }
+        "setTrayStatus" => {
+            let label = if p.trim().is_empty() {
+                "Quiver".to_string()
+            } else {
+                p.trim().to_string()
+            };
+            if let Some(w) = a.get_webview_window("main") {
+                let _ = w.set_title(&label);
+            }
+            if let Some(tray) = a.tray_by_id("main-tray") {
+                let _ = tray.set_tooltip(Some(label));
+            }
+            Ok(Value::Null)
         }
         _ => Err("invalid action".into()),
     }
@@ -508,10 +790,10 @@ async fn pick_file(window: tauri::WebviewWindow) -> Option<String> {
 }
 
 #[tauri::command]
-fn notify_reminder(app: AppHandle, body: String) -> Result<(), String> {
+fn notify_reminder(app: AppHandle, body: String, title: Option<String>) -> Result<(), String> {
     app.notification()
         .builder()
-        .title("Quiver")
+        .title(title.as_deref().filter(|t| !t.trim().is_empty()).unwrap_or("Quiver"))
         .body(body)
         .show()
         .map_err(|e| e.to_string())
@@ -520,15 +802,36 @@ fn notify_reminder(app: AppHandle, body: String) -> Result<(), String> {
 #[tauri::command]
 async fn local(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, Mutex<State>>,
     op: String,
     path: String,
     value: String,
     expect: Option<Value>,
 ) -> Result<Value, String> {
-    if matches!(op.as_str(), "settings" | "configure" | "pin") {
-        let mut s = state.lock().map_err(|_| "state")?;
-        return perform_state_op(&app, &mut s, &op, &path, &value).map_err(|e| e.to_string());
+    if matches!(
+        op.as_str(),
+        "settings"
+            | "configure"
+            | "pin"
+            | "desktopState"
+            | "focusWidget"
+            | "openSettings"
+            | "setMiniPill"
+            | "setWindowLayer"
+            | "setInk"
+            | "setSolidFallback"
+            | "setGlassOpacity"
+            | "setClickThrough"
+            | "setPrivacyBlur"
+            | "dockWindow"
+            | "resetPosition"
+            | "startDrag"
+            | "hideWindow"
+            | "setTrayStatus"
+    ) {
+        return perform_state_op(&app, window.label(), state.inner(), &op, &path, &value)
+            .map_err(|e| e.to_string());
     }
     let root = {
         let s = state.lock().map_err(|_| "state")?;
@@ -546,10 +849,27 @@ fn show(a: &AppHandle, toggle: bool) {
         if toggle && w.is_visible().unwrap_or(false) {
             let _ = w.hide();
         } else {
+            let needs_restore = {
+                let state = a.state::<Mutex<State>>();
+                let mut changed = false;
+                if let Ok(mut s) = state.lock() {
+                    if s.prefs.click_through || s.prefs.mini_pill {
+                        s.prefs.click_through = false;
+                        s.prefs.mini_pill = false;
+                        changed = true;
+                    }
+                }
+                changed
+            };
+            if needs_restore {
+                let state = a.state::<Mutex<State>>();
+                let _ = apply_widget_bounds_off_lock(a, state.inner(), None, false, false);
+            }
+            desktop::ensure_widget_shell_behavior(&w);
             let _ = w.show();
             let _ = w.unminimize();
             let _ = w.set_focus();
-            let _ = w.emit("capture", ());
+            let _ = a.emit_to("main", "capture", ());
         }
     }
 }
@@ -593,10 +913,34 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _, e| {
-                    if e.state() == ShortcutState::Pressed {
-                        show(app, false)
+                .with_handler(|app, shortcut, e| {
+                    if e.state() != ShortcutState::Pressed {
+                        return;
                     }
+                    let label = shortcut.to_string();
+                    if label.eq_ignore_ascii_case("alt+shift+KeyL")
+                        || label.eq_ignore_ascii_case("alt+shift+l")
+                    {
+                        let prefs = {
+                            let state = app.state::<Mutex<State>>();
+                            let Ok(mut s) = state.lock() else {
+                                return;
+                            };
+                            s.prefs.click_through = !s.prefs.click_through;
+                            s.prefs.clone()
+                        };
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.set_ignore_cursor_events(prefs.click_through);
+                            desktop::ensure_widget_shell_behavior(&w);
+                            if !prefs.click_through {
+                                let _ = w.show();
+                                let _ = w.set_focus();
+                            }
+                        }
+                        desktop::emit_desktop_state(app, &prefs);
+                        return;
+                    }
+                    show(app, false);
                 })
                 .build(),
         )
@@ -613,28 +957,137 @@ fn main() {
                 .map(PathBuf::from)
                 .unwrap_or(a.path().home_dir()?.join("QuiverTasks"));
             let key = settings["shortcut"].as_str().unwrap_or("Alt+Shift+Q");
+            let mut prefs = desktop::DesktopPrefs::from_settings(&settings);
+            if let Some(w) = a.get_webview_window("main") {
+                desktop::apply_widget_window(&w, &mut prefs, None, true, true);
+            }
             if let Err(e) = a.global_shortcut().register(key) {
                 eprintln!("{e}")
             }
-            a.manage(Mutex::new(setup_state(a, root, key.into())?));
-            // Use the native clock even when the webview is hidden in the tray.
-            // On resume a single tick checks all elapsed deadlines.
+            let _ = a.global_shortcut().register("Alt+Shift+L");
+            a.manage(Mutex::new(setup_state(a, root, key.into(), prefs)?));
             let heartbeat = a.clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(std::time::Duration::from_secs(30));
-                let _ = heartbeat.emit("reminder-tick", ());
+                let _ = heartbeat.emit_to("main", "reminder-tick", ());
             });
-            let display = MenuItem::with_id(a, "show", "显示", true, None::<&str>)?;
-            let hide = MenuItem::with_id(a, "hide", "隐藏", true, None::<&str>)?;
+            let display = MenuItem::with_id(a, "show", "显示液态玻璃挂件", true, None::<&str>)?;
+            let pill = MenuItem::with_id(a, "toggle_pill", "切换极简胶囊条", true, None::<&str>)?;
+            let bottom = MenuItem::with_id(a, "toggle_bottom", "切换始终置于最底端", true, None::<&str>)?;
+            let ink = MenuItem::with_id(a, "toggle_ink", "切换文字反色（白字/深字）", true, None::<&str>)?;
+            let open_cfg = MenuItem::with_id(a, "open_settings", "打开设置", true, None::<&str>)?;
+            let unlock = MenuItem::with_id(a, "toggle_lock", "切换防误触穿透 (Alt+Shift+L)", true, None::<&str>)?;
+            let reset_pos = MenuItem::with_id(a, "reset_pos", "重置挂件到主屏右上角", true, None::<&str>)?;
+            let hide = MenuItem::with_id(a, "hide", "隐藏挂件", true, None::<&str>)?;
             let quit = MenuItem::with_id(a, "quit", "退出", true, None::<&str>)?;
-            let menu = Menu::with_items(a, &[&display, &hide, &quit])?;
-            TrayIconBuilder::new()
+            let menu = Menu::with_items(
+                a,
+                &[&display, &pill, &bottom, &ink, &open_cfg, &unlock, &reset_pos, &hide, &quit],
+            )?;
+            TrayIconBuilder::with_id("main-tray")
                 .icon(a.default_window_icon().unwrap().clone())
+                .tooltip("Quiver")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|a, e| match e.id.as_ref() {
                     "quit" => a.exit(0),
                     "show" => show(a, false),
+                    "toggle_pill" => {
+                        let cur_bounds = a
+                            .get_webview_window("main")
+                            .and_then(|w| desktop::capture_window_bounds(&w, false));
+                        {
+                            let state = a.state::<Mutex<State>>();
+                            if let Ok(mut s) = state.lock() {
+                                if !s.prefs.mini_pill {
+                                    if let Some(cur) = cur_bounds {
+                                        s.prefs.widget_bounds = Some(cur);
+                                    }
+                                }
+                                s.prefs.mini_pill = !s.prefs.mini_pill;
+                            };
+                        }
+                        let state = a.state::<Mutex<State>>();
+                        let _ = apply_widget_bounds_off_lock(a, state.inner(), None, false, true);
+                    }
+                    "toggle_bottom" => {
+                        let prefs = {
+                            let state = a.state::<Mutex<State>>();
+                            let Ok(mut s) = state.lock() else {
+                                return;
+                            };
+                            s.prefs.window_layer = if s.prefs.window_layer == "bottom" {
+                                "normal".into()
+                            } else {
+                                "bottom".into()
+                            };
+                            s.prefs.clone()
+                        };
+                        if let Some(w) = a.get_webview_window("main") {
+                            desktop::apply_window_layer(&w, &prefs.window_layer);
+                        }
+                        schedule_persist_settings(a);
+                        desktop::emit_desktop_state(a, &prefs);
+                    }
+                    "toggle_ink" => {
+                        let prefs = {
+                            let state = a.state::<Mutex<State>>();
+                            let Ok(mut s) = state.lock() else {
+                                return;
+                            };
+                            s.prefs.ink = if s.prefs.ink == "dark" {
+                                "light".into()
+                            } else {
+                                "dark".into()
+                            };
+                            s.prefs.clone()
+                        };
+                        schedule_persist_settings(a);
+                        desktop::emit_desktop_state(a, &prefs);
+                    }
+                    "open_settings" => {
+                        let app = a.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = desktop::open_or_focus_settings(&app, "appearance");
+                        });
+                    }
+                    "toggle_lock" => {
+                        let prefs = {
+                            let state = a.state::<Mutex<State>>();
+                            let Ok(mut s) = state.lock() else {
+                                return;
+                            };
+                            s.prefs.click_through = !s.prefs.click_through;
+                            s.prefs.clone()
+                        };
+                        if let Some(w) = a.get_webview_window("main") {
+                            let _ = w.set_ignore_cursor_events(prefs.click_through);
+                            desktop::ensure_widget_shell_behavior(&w);
+                            if !prefs.click_through {
+                                let _ = w.show();
+                                let _ = w.set_focus();
+                            }
+                        }
+                        desktop::emit_desktop_state(a, &prefs);
+                    }
+                    "reset_pos" => {
+                        {
+                            let state = a.state::<Mutex<State>>();
+                            if let Ok(mut s) = state.lock() {
+                                s.prefs.click_through = false;
+                                s.prefs.mini_pill = false;
+                                s.prefs.widget_bounds = None;
+                            };
+                        }
+                        let state = a.state::<Mutex<State>>();
+                        let _ = apply_widget_bounds_off_lock(
+                            a,
+                            state.inner(),
+                            Some("top-right"),
+                            false,
+                            true,
+                        );
+                    }
                     "hide" => {
                         if let Some(w) = a.get_webview_window("main") {
                             let _ = w.hide();
@@ -655,11 +1108,68 @@ fn main() {
                 .build(a)?;
             Ok(())
         })
-        .on_window_event(|w, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = w.hide();
+        .on_window_event(|w, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                if w.label() == "main" {
+                    api.prevent_close();
+                    let cur = w
+                        .app_handle()
+                        .get_webview_window("main")
+                        .and_then(|web| desktop::capture_window_bounds(&web, false));
+                    if let Some(cur) = cur {
+                        if let Ok(mut s) = w.app_handle().state::<Mutex<State>>().try_lock() {
+                            if !s.prefs.mini_pill {
+                                s.prefs.widget_bounds = Some(cur);
+                            }
+                        }
+                    }
+                    schedule_persist_settings(w.app_handle());
+                    let _ = w.hide();
+                }
             }
+            tauri::WindowEvent::Moved(pos) => {
+                if w.label() != "main" || desktop::is_applying_widget_bounds() {
+                    return;
+                }
+                if pos.x <= -8000 || pos.y <= -8000 {
+                    return;
+                }
+                if let Ok(mut s) = w.app_handle().state::<Mutex<State>>().try_lock() {
+                    if let Some(b) = s.prefs.widget_bounds.as_mut() {
+                        b.x = pos.x;
+                        b.y = pos.y;
+                    }
+                }
+            }
+            tauri::WindowEvent::Resized(size) => {
+                if w.label() != "main" || desktop::is_applying_widget_bounds() {
+                    return;
+                }
+                if size.width < 260 || size.height < 260 {
+                    return;
+                }
+                if let Ok(mut s) = w.app_handle().state::<Mutex<State>>().try_lock() {
+                    if !s.prefs.mini_pill {
+                        if let Some(b) = s.prefs.widget_bounds.as_mut() {
+                            b.width = size.width;
+                            b.height = size.height;
+                        }
+                    }
+                }
+            }
+            tauri::WindowEvent::Focused(true) => {
+                if w.label() == "main" && !desktop::is_applying_widget_bounds() {
+                    if let Some(web) = w.app_handle().get_webview_window("main") {
+                        desktop::ensure_widget_shell_behavior(&web);
+                    }
+                }
+            }
+            tauri::WindowEvent::Focused(false) => {
+                if w.label() == "main" && !desktop::is_applying_widget_bounds() {
+                    schedule_persist_settings(w.app_handle());
+                }
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![local, pick_folder, pick_file, notify_reminder])
         .run(tauri::generate_context!())

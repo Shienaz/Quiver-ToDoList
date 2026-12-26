@@ -1,0 +1,441 @@
+/* Quiver 0.3.1 — Lightweight Native Settings Utility Window
+ * Opaque, follows OS light/dark automatically, zero task workbench chrome.
+ */
+
+:root[data-surface="settings"] {
+  color-scheme: light dark;
+  --cfg-bg: light-dark(#f8f9fb, #17181c);
+  --cfg-card: light-dark(#ffffff, #202228);
+  --cfg-soft: light-dark(#f1f3f7, #272a32);
+  --cfg-ink: light-dark(#141820, #eef1f7);
+  --cfg-muted: light-dark(#586070, #9ea6b6);
+  --cfg-border: light-dark(rgba(20, 24, 32, 0.11), rgba(255, 255, 255, 0.12));
+  --cfg-cta: light-dark(#151820, #f4f6fa);
+  --cfg-cta-ink: light-dark(#ffffff, #14171f);
+  --cfg-danger: light-dark(#b91c1c, #fca5a5);
+  --cfg-font: "LXGW WenKai", "霞鹜文楷", "Segoe UI Variable", "PingFang SC", system-ui, sans-serif;
+}
+
+:root[data-surface="settings"],
+:root[data-surface="settings"] body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100dvh;
+  max-width: none;
+  background: var(--cfg-bg);
+  color: var(--cfg-ink);
+  font-family: var(--cfg-font);
+  font-size: 15.5px;
+  line-height: 1.48;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+:root[data-surface="settings"] * {
+  box-sizing: border-box;
+}
+
+:root[data-surface="settings"] ::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+:root[data-surface="settings"] ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+:root[data-surface="settings"] ::-webkit-scrollbar-thumb {
+  background: var(--cfg-border);
+  border-radius: 999px;
+}
+
+:root[data-surface="settings"] ::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+:root[data-surface="settings"] [hidden] {
+  display: none !important;
+}
+
+:where(:root[data-surface="settings"]) button {
+  font: inherit;
+  color: inherit;
+  border: 1px solid var(--cfg-border);
+  background: var(--cfg-card);
+  border-radius: 9px;
+  padding: 6px 11px;
+  cursor: pointer;
+  user-select: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  transition:
+    transform 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    background-color 140ms ease,
+    border-color 140ms ease;
+}
+
+:where(:root[data-surface="settings"]) button:hover:not(:disabled) {
+  background: var(--cfg-soft);
+}
+
+:where(:root[data-surface="settings"]) button:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+:where(:root[data-surface="settings"]) button:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+
+:where(:root[data-surface="settings"]) button.primary,
+:where(:root[data-surface="settings"]) button[aria-pressed="true"] {
+  background: var(--cfg-cta);
+  color: var(--cfg-cta-ink);
+  border-color: transparent;
+  font-weight: 600;
+}
+
+:where(:root[data-surface="settings"]) button.danger {
+  color: var(--cfg-danger);
+}
+
+:where(:root[data-surface="settings"]) input,
+:where(:root[data-surface="settings"]) select,
+:where(:root[data-surface="settings"]) textarea {
+  font: inherit;
+  color: var(--cfg-ink);
+  background: var(--cfg-card);
+  border: 1px solid var(--cfg-border);
+  border-radius: 9px;
+  padding: 7px 9px;
+  width: 100%;
+  min-width: 0;
+}
+
+:where(:root[data-surface="settings"]) input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  accent-color: var(--cfg-cta);
+}
+
+:where(:root[data-surface="settings"]) input[type="range"] {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: var(--cfg-cta);
+}
+
+.cfg-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  width: 100%;
+  min-width: 0;
+  position: relative;
+}
+
+.cfg-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid var(--cfg-border);
+  background: var(--cfg-card);
+  flex: none;
+}
+
+.cfg-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cfg-title-row strong {
+  font-size: 1.02rem;
+}
+
+.cfg-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--cfg-soft);
+}
+
+.cfg-tabs button {
+  border: 0;
+  background: transparent;
+  padding: 6px 4px;
+  font-size: 0.86rem;
+  color: var(--cfg-muted);
+  border-radius: 7px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cfg-tabs button[aria-pressed="true"] {
+  background: var(--cfg-card);
+  color: var(--cfg-ink);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+.cfg-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 14px 14px 56px;
+  display: grid;
+  align-content: start;
+  gap: 12px;
+}
+
+.cfg-group {
+  display: grid;
+  gap: 9px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--cfg-card);
+  border: 1px solid var(--cfg-border);
+  min-width: 0;
+}
+
+.cfg-group h3 {
+  margin: 0;
+  font-size: 0.92rem;
+}
+
+.cfg-group small,
+.cfg-group .plan-hint {
+  font-size: 0.83rem;
+  color: var(--cfg-muted);
+  overflow-wrap: anywhere;
+}
+
+.cfg-seg {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cfg-seg button {
+  flex: 1 1 82px;
+  font-size: 0.83rem;
+}
+
+.cfg-range-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cfg-range-head span {
+  font-size: 0.84rem;
+  color: var(--cfg-muted);
+}
+
+.cfg-range-head strong {
+  font-size: 0.88rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.cfg-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--cfg-border);
+  min-width: 0;
+}
+
+.cfg-row:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.cfg-row-info {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.cfg-row-info strong {
+  font-size: 0.86rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cfg-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.cfg-row-actions button {
+  padding: 4px 8px;
+  font-size: 0.78rem;
+}
+
+.cfg-form {
+  display: grid;
+  gap: 8px;
+}
+
+.cfg-form label {
+  display: grid;
+  gap: 4px;
+  font-size: 0.82rem;
+  color: var(--cfg-muted);
+}
+
+.cfg-form label:has(input[type="checkbox"]) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--cfg-ink);
+}
+
+.cfg-form .plan-pair,
+.cfg-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.cfg-inline {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.cfg-inline input {
+  flex: 1;
+}
+
+/* Reused Obsidian Scan Preview inside Settings */
+.cfg-group .obsidian-scan {
+  display: grid;
+  gap: 8px;
+}
+
+.cfg-group .obsidian-toggles {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.cfg-group .obsidian-toggles label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.82rem;
+  color: var(--cfg-ink);
+}
+
+.cfg-group .obsidian-import-bar {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.cfg-group .obsidian-import-bar select {
+  flex: 1 1 130px;
+}
+
+.cfg-group .obsidian-list {
+  display: grid;
+  gap: 4px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.cfg-group .obsidian-file-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 2px 2px;
+  border-top: 1px solid var(--cfg-border);
+  font-size: 0.82rem;
+}
+
+.cfg-group .obsidian-file-head strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cfg-group .obsidian-task-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 5px 4px;
+  border-radius: 7px;
+}
+
+.cfg-group .obsidian-task-row:hover {
+  background: var(--cfg-soft);
+}
+
+.cfg-group .obsidian-task-body {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.cfg-group .obsidian-task-body span {
+  font-size: 0.84rem;
+  overflow-wrap: anywhere;
+}
+
+.cfg-group .obsidian-row-actions {
+  display: flex;
+  gap: 4px;
+  flex: none;
+}
+
+.cfg-group .obsidian-row-actions button {
+  padding: 3px 7px;
+  font-size: 0.76rem;
+}
+
+.cfg-toast {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  max-width: calc(100% - 28px);
+  z-index: 10;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: var(--cfg-cta);
+  color: var(--cfg-cta-ink);
+  font-size: 0.8rem;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  user-select: none;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.24);
+}
+
+.cfg-alert {
+  color: var(--cfg-danger);
+  font-size: 0.8rem;
+}

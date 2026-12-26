@@ -1,7 +1,11 @@
 {
   "name": "@quiver/ui",
   "type": "module",
-  "exports": "./index.ts",
+  "exports": {
+    ".": "./index.ts",
+    "./desktop-widget": "./desktop-widget.ts",
+    "./desktop-settings": "./desktop-settings.ts"
+  },
   "dependencies": {
     "@quiver/core": "workspace:*"
   },

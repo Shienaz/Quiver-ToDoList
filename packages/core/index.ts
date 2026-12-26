@@ -17,6 +17,7 @@ export * from "./planning";
 export * from "./reminders";
 export * from "./projects";
 export * from "./obsidian";
+export * from "./focus-timer";
 const now = () => new Date().toISOString();
 
 export type WriteExpectation = { checkProject?: boolean } & (
@@ -80,8 +81,59 @@ export interface ResourceStatus {
   reason?: string;
 }
 
+export type DesktopInkMode = "light" | "dark";
+export type DesktopWindowLayer = "top" | "normal" | "bottom";
+export type DesktopSurface = "widget" | "settings";
+export type DesktopDockCorner = "top-right" | "bottom-right" | "top-left" | "center";
+export type DesktopSettingsSection =
+  | "appearance"
+  | "obsidian"
+  | "reminders"
+  | "system";
+
+export interface DesktopWindowState {
+  surface: DesktopSurface;
+  widgetMode: boolean;
+  miniPill: boolean;
+  pinned: boolean;
+  windowLayer: DesktopWindowLayer;
+  clickThrough: boolean;
+  privacyBlur: boolean;
+  ink: DesktopInkMode;
+  glassOpacity: number;
+  solidFallback: boolean;
+}
+
+export interface DesktopBridge {
+  surface: DesktopSurface;
+  getState(): Promise<DesktopWindowState>;
+  focusWidget(): Promise<void>;
+  openSettings(section?: DesktopSettingsSection): Promise<void>;
+  setMiniPill(enabled: boolean): Promise<DesktopWindowState>;
+  setWindowLayer(layer: DesktopWindowLayer): Promise<DesktopWindowState>;
+  setInk(ink: DesktopInkMode): Promise<DesktopWindowState>;
+  setGlassOpacity(opacity: number): Promise<DesktopWindowState>;
+  setSolidFallback(enabled: boolean): Promise<DesktopWindowState>;
+  setClickThrough(enabled: boolean): Promise<DesktopWindowState>;
+  setPrivacyBlur(enabled: boolean): Promise<DesktopWindowState>;
+  dockWindow(corner: DesktopDockCorner): Promise<DesktopWindowState>;
+  resetPosition(): Promise<DesktopWindowState>;
+  startDrag(): Promise<void>;
+  hideWindow(): Promise<void>;
+  setTrayStatus(text: string): Promise<void>;
+  notify(body: string, title?: string): Promise<void>;
+  onDesktopEvent?(
+    fn: (event: {
+      type: "state" | "settings-section" | "capture";
+      state?: DesktopWindowState;
+      section?: DesktopSettingsSection;
+    }) => void,
+  ): () => void;
+}
+
 export interface HostBridge {
   storage: StorageAdapter;
+  desktop?: DesktopBridge;
   reminderDevice?(): Promise<import("./model").Receiver>;
   settings(): Promise<{ root: string; shortcut?: string }>;
   configure(root: string, shortcut?: string): Promise<void>;
@@ -492,6 +544,8 @@ export type EditableTaskField =
   | "workspaceId"
   | "tags"
   | "estimatedMinutes"
+  | "actualMinutes"
+  | "focusSessions"
   | "energyLevel"
   | "blocked"
   | "requiredHost"
@@ -522,6 +576,8 @@ const DIFF_FIELDS: EditableTaskField[] = [
   "workspaceId",
   "tags",
   "estimatedMinutes",
+  "actualMinutes",
+  "focusSessions",
   "energyLevel",
   "blocked",
   "requiredHost",
@@ -968,6 +1024,8 @@ export class Store {
               "name",
               "workspaceId",
               "estimatedMinutes",
+              "actualMinutes",
+              "focusSessions",
               "energyLevel",
               "blocked",
               "requiredHost",

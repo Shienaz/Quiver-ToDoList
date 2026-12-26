@@ -669,15 +669,28 @@ const mockConditionalHelper = () => {
     await desktop.addInitScript(mockConditionalHelper);
     await desktop.addInitScript(() => {
       const db = {};
+      const state = {
+        surface: "widget",
+        widgetMode: true,
+        miniPill: false,
+        pinned: true,
+        clickThrough: false,
+        privacyBlur: false,
+        ink: "light",
+        glassOpacity: 18,
+        solidFallback: false,
+      };
       window.__TAURI__ = {
         event: {
           listen: async (key, fn) => {
             window[key] = fn;
+            return () => {};
           },
         },
         core: {
-          invoke: async (cmd, { op, path, value, expect }) => {
+          invoke: async (cmd, { op, path, value, expect } = {}) => {
             if (cmd === "pick_folder") return "demo-folder";
+            if (op === "desktopState") return { ...state };
             if (op === "settings")
               return { root: "initial", shortcut: "Alt+Shift+Q" };
             if (op === "list")
@@ -692,6 +705,7 @@ const mockConditionalHelper = () => {
             if (op === "conditionalWrite") {
               return window.__condWrite(db, path, value, expect);
             }
+            return null;
           },
         },
       };
@@ -701,41 +715,26 @@ const mockConditionalHelper = () => {
         process.cwd() + "/apps/desktop/dist/index.html",
       ).href,
     );
-    await desktop.waitForSelector("#add-task:enabled");
-    console.log(
-      "Desktop list height",
-      await desktop.locator("main").evaluate((n) => n.clientHeight),
+    await desktop.waitForSelector(".lg-shell");
+    await desktop.waitForSelector("#widget-quick-input");
+    await desktop.evaluate(() => {
+      window.capture && window.capture({ payload: null });
+    });
+    await desktop.fill("#widget-quick-input", "仅写一次");
+    await desktop.press("#widget-quick-input", "Enter");
+    await desktop.waitForSelector(".lg-row-title:has-text('仅写一次')");
+    expect.equal(await desktop.locator(".lg-row").count(), 1);
+    await desktop.goto(
+      require("url").pathToFileURL(
+        process.cwd() + "/apps/desktop/dist/index.html",
+      ).href + "?window=settings&section=system",
     );
-    expect.equal(await rootSize(desktop), "15px");
-    await desktop.click("[aria-label=折叠日历]");
-    expect.match(await desktop.innerText(".month time"), /^\d{4}年\d+月\d+日$/);
-    await desktop.click("[aria-label=更多操作]");
-    await desktop.getByText("设置", { exact: true }).click();
-    await desktop.getByText("选择文件夹…").click();
+    await desktop.waitForSelector(".cfg-shell");
+    await desktop.getByRole("button", { name: "选择…" }).click();
     expect.equal(
-      await desktop.inputValue("dialog input[aria-label=数据目录]"),
+      await desktop.inputValue("input[aria-label=数据目录]"),
       "demo-folder",
     );
-    await desktop.getByText("取消").click();
-    await desktop.evaluate(() => {
-      window.capture();
-      window.failRead = true;
-    });
-    await desktop.fill("dialog input[aria-label=标题]", "仅写一次");
-    await desktop.click(".primary");
-    await desktop.waitForSelector("body > aside:not(:empty)");
-    expect.match(await desktop.innerText("body > aside"), /已保存，刷新失败/);
-    // 0.1.5: Reload action button is offered directly in the alert banner
-    expect.equal(
-      await desktop.locator("body > aside .alert-action").count(),
-      1,
-    );
-    expect.equal(await desktop.isVisible("dialog"), false);
-    await desktop.evaluate(() => (window.failRead = false));
-    await desktop.click("body > aside .alert-action");
-    await desktop.click("nav button:nth-child(2)");
-    await desktop.waitForSelector("article");
-    expect.equal(await desktop.locator("article").count(), 1);
     expect.deepEqual(errors, []);
     console.log("PASS");
   } finally {

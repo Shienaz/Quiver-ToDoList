@@ -13,7 +13,8 @@ import {
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 const errors = [];
 try {
-  for (const desktop of [false, true]) {
+  // Orca sidebar regression (Desktop Planning/Recurrence/Focus/Reminders are tested in sidebar-desktop.mjs)
+  for (const desktop of [false]) {
     const fs = new MemoryStorageAdapter(),
       store = new Store(fs, "test");
     const page = await browser.newPage({

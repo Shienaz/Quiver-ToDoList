@@ -117,7 +117,6 @@ export function mount(host: HostBridge, name: string) {
     calendar: "M4 6h16v14H4zM8 3v5m8-5v5M4 11h16",
     leaf: "M5 18C0 7 14 7 20 3c1 10-1 18-12 16M4 21l10-10",
     trash: "M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7",
-    clock: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l4 2",
   };
   function icon(k: keyof typeof paths) {
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -164,6 +163,8 @@ export function mount(host: HostBridge, name: string) {
     cooldownFriendly: "冷却期",
     links: "关联链接",
     estimatedMinutes: "预计分钟",
+    actualMinutes: "实际专注",
+    focusSessions: "专注记录",
     energyLevel: "所需精力",
     requiredHost: "所需客户端",
     blocked: "依赖状态",
@@ -2372,6 +2373,7 @@ export function mount(host: HostBridge, name: string) {
   month.addEventListener("focusin", (e) => highlightDay(e.target));
   month.addEventListener("mouseleave", () => highlightDay(null));
   month.addEventListener("focusout", () => highlightDay(null));
+
   toolbar.append(brand, count, tools);
   document.body.append(
     toolbar,
@@ -2474,6 +2476,10 @@ export function mount(host: HostBridge, name: string) {
           ? "延后至 " + localInput(state.snoozedUntil)
           : "待提醒";
     }
+    if (field === "estimatedMinutes" || field === "actualMinutes")
+      return value + " 分钟";
+    if (field === "focusSessions" && Array.isArray(value))
+      return value.length + " 轮";
     if (field === "energyLevel")
       return { low: "低", medium: "中", high: "高" }[
         value as Task["energyLevel"]
@@ -3299,6 +3305,8 @@ export function mount(host: HostBridge, name: string) {
     }
     if (i.estimatedMinutes)
       meta.append(el("span", i.estimatedMinutes + " 分钟"));
+    if (i.actualMinutes)
+      meta.append(el("span", "已专注 " + i.actualMinutes + " 分"));
     if (i.blocked) meta.append(el("span", "等待依赖"));
     if (meta.children.length) box.append(meta);
     const noteLink = getObsidianNoteLink(i);
@@ -4501,9 +4509,9 @@ export function mount(host: HostBridge, name: string) {
     }),
   );
   if (host.pin) {
-    const pin = action("pin", "窗口置顶", async () =>
-      pin.classList.toggle("on", await host.pin!()),
-    );
+    const pin = action("pin", "窗口置顶", async () => {
+      pin.classList.toggle("on", await host.pin!());
+    });
     tools.append(pin);
   }
   tools.append(more);

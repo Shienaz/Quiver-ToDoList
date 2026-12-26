@@ -193,6 +193,17 @@ export const Workspace = z
   })
   .passthrough();
 
+export const FocusSession = z
+  .object({
+    startedAt: time,
+    endedAt: time,
+    minutes: num.positive(),
+    mode: z.enum(["focus", "deep", "sprint", "custom"]).default("focus"),
+    completed: bool.default(true),
+  })
+  .passthrough();
+export type FocusSessionData = z.infer<typeof FocusSession>;
+
 const taskFields = z.object({
   title: str.min(1),
   notes: str.default(""),
@@ -202,6 +213,7 @@ const taskFields = z.object({
   energyLevel: z.enum(["low", "medium", "high"]).default("medium"),
   cooldownFriendly: bool.default(false),
   estimatedMinutes: num.nullable().default(null),
+  actualMinutes: num.nonnegative().optional(),
   requiredHost: z.enum(["orca", "desktop"]).nullable().optional(),
   blocked: bool.optional(),
 });
@@ -279,6 +291,7 @@ export const Item = z
           .passthrough(),
       )
       .default([]),
+    focusSessions: z.array(FocusSession).optional(),
     completedAt: time.nullable().default(null),
   })
   .passthrough();

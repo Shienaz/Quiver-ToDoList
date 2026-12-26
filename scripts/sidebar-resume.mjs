@@ -109,7 +109,8 @@ try {
   const memory = new Map();
   let active = "orca-paper";
 
-  for (const desktop of [false, true]) {
+  // Orca sidebar regression (Desktop Resume & Resources are tested in sidebar-desktop.mjs)
+  for (const desktop of [false]) {
     const page = await browser.newPage({
       viewport: { width: 370, height: 700 },
     });
