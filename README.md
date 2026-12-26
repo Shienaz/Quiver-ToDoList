@@ -6,6 +6,8 @@ Local-first personal task & project sidebar for **Orca** and the standalone **Qu
 
 ## Features / 核心功能
 
+- **Obsidian Read-Only Index & Note Jump / Obsidian 只读索引与原文跳转**：在「更多操作 → Obsidian 笔记索引」或项目详情中自选目录与排除私密子目录，只读扫描 Markdown 任务行并按需导入 Quiver；**绝不向笔记写入 ID 或修改原文**。打开原文前自动核验内容哈希与行定位，移动/重命名需确认后跳转，重名与重复项绝不误跳，原笔记缺失时保留任务。
+- **Reminders, Recurrence & Manual Focus / 提醒、周期任务与手动专注**：支持按天/周/月周期任务（仅改本次/仅改后续/本次及后续、跳过单次）、单设备提醒与跨午夜免打扰、稍后提醒（snooze）以及按可用分钟和精力手动推荐待办。
 - **Resume Last Work / 继续上次工作**：每个项目可手动记录上次完成进展、待确认/阻塞、下一步（优先引用项目内任务或离开前写一句短句）及本机资料入口（目录、仓库、笔记、文件、链接）；打开前校验路径与 Git 分支变化（仅提示差异，不自动切分支），路径失效仍保留摘要并支持一键重绑；引用的下一步任务完成后自动提示选择下一项。
 - **Readable Task Short Codes / 可读短编号**：底层沿用 ULID 主键，同时为任务提供可读短编号（如 `PAPER-12`、`INB-1`，支持自定义项目前缀），便于检索与在笔记、提交信息、对话中一键复制引用。
 - **Orca Native Ergonomics / Orca 原生轻入口**：底部状态栏实时显示今日/逾期计数与当前项目下一步（点击开关侧栏），内置命令面板与快捷键（`Mod+Alt+Q` / `Mod+Alt+N`）及 Quiver 双勾专属侧栏图标，零新增重权限。
@@ -16,14 +18,15 @@ Local-first personal task & project sidebar for **Orca** and the standalone **Qu
 
 ## Permissions Transparency / 权限说明
 
-Quiver declares `storage:own`, `workspace:read` and `notifications:show`. Desktop notifications are disabled until you select this Orca installation as the receiver. The trusted worker also handles these local operations.
+Quiver declares `storage:own`, `workspace:read` and `notifications:show` (no extra permissions added in `0.3.0`). Desktop notifications are disabled until you select this Orca installation as the receiver. The trusted worker also handles these local operations.
 1. Read/write your local `~/QuiverTasks` directory (shared with the standalone desktop app, Obsidian, or Syncthing);
-2. Check existence / read `.git/HEAD` branch metadata and launch the OS native opener for local folders/files you explicitly attach to a project;
-3. Call `workspace.list`, `project.list`, and `workspace.open` to link and switch Orca workspaces.
+2. Read-only scan/verify Obsidian directories you explicitly configure (respecting excluded private subdirectories and never writing to any Markdown note);
+3. Check existence / read `.git/HEAD` branch metadata and launch the OS native opener for local folders/files you explicitly attach to a project;
+4. Call `workspace.list`, `project.list`, and `workspace.open` to link and switch Orca workspaces.
 
 Quiver strictly restricts writes to your configured data directory shard whitelist (`meta.json`, `items/`, `workspaces/`, `conflicts_archive/`). It makes **no network requests**, reads **no credentials or SSH keys**, never runs arbitrary shell commands, and never modifies your terminals or agents.
 
-Quiver 申请 `storage:own`、`workspace:read` 和 `notifications:show`。升级时 Orca 可能要求重新授权。系统通知默认关闭，指定本机 Orca 接收提醒后才会发送。`trusted-worker` 还负责读写本机任务目录、检查/打开你主动关联到项目的本地资料路径，以及读取/跳转 Orca 工作区；写入严格限制在数据目录白名单内，**不联网、不读取 SSH/凭据、不执行任意命令、不干预终端或智能体**。
+Quiver 申请 `storage:own`、`workspace:read` 和 `notifications:show`（`0.3.0` 零新增权限）。系统通知默认关闭，指定本机 Orca 接收提醒后才会发送。`trusted-worker` 还负责读写本机任务目录、只读扫描/核验你主动选择的 Obsidian 索引目录（严格遵守私密排除目录且绝不修改笔记正文）、检查/打开你主动关联到项目的本地资料路径，以及读取/跳转 Orca 工作区；写入严格限制在数据目录白名单内，**不联网、不读取 SSH/凭据、不执行任意命令、不干预终端或智能体**。
 
 ## Install & Update / 安装与更新
 
@@ -35,6 +38,12 @@ orca plugin update shienaz.quiver-todo
 ```
 
 The plugin and desktop app default to `~/QuiverTasks`. Choose a dedicated data folder in Settings. Exported Markdown includes the full JSON snapshot (including deleted tasks and workspace paths).
+
+## 0.3.0 · Obsidian 只读索引与原文跳转
+
+- **自选目录与私密隔离**　在「更多操作 → Obsidian 笔记索引」或项目详情「Obsidian 索引目录」中添加允许扫描的本地目录，并可配置排除子目录（如 `Private, 日记`）。只读解析 Markdown 任务行（自动跳过 frontmatter、代码块、HTML 注释、`.obsidian`/`.git`/`.trash`、排除目录及越界软链），**绝不修改任何原笔记文件**。
+- **按需导入与去重**　扫描预览按文件分组展示行号、章节、截止日与标签，勾选导入到项目或收集箱，自动标记已导入任务并保留完整定位哈希（兼容 `schemaVersion: 1`）。快照导入时保留本机索引配置与私密排除规则。
+- **核验后跳转与防误跳**　点击任务行的「笔记」按钮或编辑弹窗中的「关联 Obsidian 原文」卡片，先核验文件与任务行哈希再通过 `obsidian://` 或系统默认应用打开。行号变动、文件移动/重命名（仅按内容/行哈希匹配，绝不按同名文件误跳）或存在多处重复时暂停并请用户确认，原文件缺失时完整保留 Quiver 任务。
 
 ## 0.2.4 · 周期任务、基础提醒与手动专注
 
