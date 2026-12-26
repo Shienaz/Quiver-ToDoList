@@ -3,9 +3,12 @@ import {
   deliverReminders,
   Item,
   Meta,
+  ObsidianNoteLink,
+  ObsidianSource,
   Workspace,
   summarizeStatusBar,
   type Data,
+  type ObsidianOpenRequest,
   type ResourceCheckInput,
   type Space,
   type Task,
@@ -15,6 +18,9 @@ import {
   NodeFsAdapter,
   checkLocalResource,
   openLocalResource,
+  openObsidianNote,
+  scanObsidianSource,
+  verifyObsidianNote,
 } from "@quiver/core/node";
 import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -555,6 +561,47 @@ export default function activate(orca: OrcaWorkerApi) {
       if (op === "openResource") {
         const item = validateResourceInput(JSON.parse(value));
         const res = await openLocalResource(item);
+        return JSON.parse(JSON.stringify(res));
+      }
+      if (op === "scanObsidianSource") {
+        const source = ObsidianSource.parse(JSON.parse(value));
+        const res = await scanObsidianSource(source);
+        return JSON.parse(JSON.stringify(res));
+      }
+      if (op === "verifyObsidianNote") {
+        const parsed = JSON.parse(value) as {
+          source?: unknown;
+          link?: unknown;
+        };
+        const source = ObsidianSource.parse(parsed.source);
+        const link = ObsidianNoteLink.parse(parsed.link);
+        const res = await verifyObsidianNote(source, link);
+        return JSON.parse(JSON.stringify(res));
+      }
+      if (op === "openObsidianNote") {
+        const parsed = JSON.parse(value) as Partial<ObsidianOpenRequest>;
+        if (
+          typeof parsed.folderPath !== "string" ||
+          typeof parsed.relativePath !== "string" ||
+          (parsed.mode !== "obsidian" && parsed.mode !== "file")
+        ) {
+          throw Error("invalid obsidian open request");
+        }
+        const req: ObsidianOpenRequest = {
+          folderPath: parsed.folderPath,
+          relativePath: parsed.relativePath,
+          excludeDirs: Array.isArray(parsed.excludeDirs)
+            ? parsed.excludeDirs.filter((x): x is string => typeof x === "string")
+            : [],
+          mode: parsed.mode,
+          ...(typeof parsed.vaultName === "string"
+            ? { vaultName: parsed.vaultName }
+            : {}),
+          ...(typeof parsed.vaultRelPath === "string"
+            ? { vaultRelPath: parsed.vaultRelPath }
+            : {}),
+        };
+        const res = await openObsidianNote(req);
         return JSON.parse(JSON.stringify(res));
       }
       const fs = (adapter ??= new NodeFsAdapter(root));

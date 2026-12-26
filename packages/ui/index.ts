@@ -24,10 +24,12 @@ import {
   assignedTo,
   bindingIds,
   builtInDomains,
+  getObsidianNoteLink,
   nextShortCode,
   normalizeCodePrefix,
   normalizeRecentContext,
   normalizeResourceKey,
+  obsidianSource,
   projectCodePrefix,
   projectOrder,
   projectResources,
@@ -36,6 +38,11 @@ import {
   owners,
   jumpTarget,
   sortTasks,
+  toObsidianNoteLink,
+  withObsidianNoteLink,
+  type ObsidianIndexedTask,
+  type ObsidianNoteLinkData,
+  type ObsidianSourceConfig,
   type ProjectResourceEntry,
   type ResourceKindType,
   type ResourceStatus,
@@ -65,9 +72,18 @@ import {
   repeatLabel,
   taskPlanning,
 } from "./planning";
+import {
+  buildScanPreviewPanel,
+  buildSourceFormFields,
+  formatNoteBadge,
+  formatNoteLocation,
+  linkFromCandidate,
+  linkFromVerifyHit,
+} from "./obsidian";
 import "./style.css";
 import "./projects.css";
 import "./planning.css";
+import "./obsidian.css";
 
 export function mount(host: HostBridge, name: string) {
   const store = new Store(host.storage, name);
@@ -146,6 +162,7 @@ export function mount(host: HostBridge, name: string) {
     workspaceId: "项目",
     tags: "标签",
     cooldownFriendly: "冷却期",
+    links: "关联链接",
     estimatedMinutes: "预计分钟",
     energyLevel: "所需精力",
     requiredHost: "所需客户端",
@@ -1948,6 +1965,62 @@ export function mount(host: HostBridge, name: string) {
         detail.append(rRow);
       }
     }
+    if (host.scanObsidianSource) {
+      const boundSources = obsidianSources().filter(
+        (s) => s.workspaceId === w.id,
+      );
+      const obsHead = el("div");
+      obsHead.className = "detail-head resource-head";
+      obsHead.append(el("strong", "Obsidian 索引目录 · " + boundSources.length));
+      if (!w.archivedAt) {
+        obsHead.append(
+          btn("＋ 关联目录", () => editObsidianSource(undefined, w.id)),
+        );
+      }
+      detail.append(obsHead);
+      if (!boundSources.length) {
+        detail.append(
+          el("small", "可选择本项目对应的 Obsidian 目录进行只读索引与原文跳转"),
+        );
+      } else {
+        for (const src of boundSources) {
+          const sRow = el("div");
+          sRow.className = "resource-row" + (src.enabled ? "" : " missing");
+          const mainBtn = btn("", () => {
+            if (!src.enabled) {
+              notify("该索引目录已停用，可在编辑或管理中启用");
+              return;
+            }
+            void openObsidianScan(src);
+          });
+          mainBtn.className = "resource-main";
+          const sTitle = el("span", `[Obsidian] ${src.label}`);
+          sTitle.title = src.label + "\n" + src.folderPath;
+          const descParts = [src.folderPath];
+          if (src.excludeDirs.length)
+            descParts.push("排除：" + src.excludeDirs.join(", "));
+          if (!src.enabled) descParts.push("已停用");
+          const sSub = el("small", descParts.join(" · "));
+          sSub.title = descParts.join(" · ");
+          mainBtn.append(sTitle, sSub);
+          sRow.append(mainBtn);
+          if (!w.archivedAt) {
+            sRow.append(
+              btn("扫描", () => {
+                if (!src.enabled) {
+                  notify("该索引目录已停用");
+                  return;
+                }
+                void openObsidianScan(src);
+              }),
+              btn("编辑", () => editObsidianSource(src, w.id)),
+              btn("移除", () => removeObsidianSource(src)),
+            );
+          }
+          detail.append(sRow);
+        }
+      }
+    }
     const actions = el("div");
     actions.className = "detail-actions";
     if (w.archivedAt) {
@@ -2407,6 +2480,16 @@ export function mount(host: HostBridge, name: string) {
       ];
     if (field === "blocked") return value ? "等待依赖" : "可开始";
     if (field === "cooldownFriendly") return value ? "是" : "否";
+    if (field === "links" && Array.isArray(value)) {
+      if (!value.length) return "（无）";
+      return value
+        .map((l: Record<string, unknown>) =>
+          l.type === "obsidian-note" && l.relativePath
+            ? `Obsidian ${l.relativePath}:${l.line ?? ""}`
+            : String(l.type ?? "链接"),
+        )
+        .join("、");
+    }
     if (field === "status") {
       const map: Record<string, string> = {
         inbox: "待办",
@@ -2915,10 +2998,49 @@ export function mount(host: HostBridge, name: string) {
         })()
       : null;
 
+    const noteLink = !creating ? getObsidianNoteLink(i) : null;
+    const noteCard = noteLink
+      ? (() => {
+          const box = el("div");
+          box.className = "obsidian-link-box";
+          const loc = formatNoteLocation(noteLink);
+          box.append(el("strong", "关联 Obsidian 原文 · " + loc));
+          if (noteLink.heading) {
+            box.append(el("small", "章节：" + noteLink.heading));
+          }
+          box.append(el("small", noteLink.rawLine));
+          const act = el("div");
+          act.className = "obsidian-link-actions";
+          const openObs = btn("在 Obsidian 打开", () => {
+            dialog.close();
+            void verifyAndOpenTaskNote(i, "obsidian");
+          });
+          openObs.type = "button";
+          const openFile = btn("默认应用打开", () => {
+            dialog.close();
+            void verifyAndOpenTaskNote(i, "file");
+          });
+          openFile.type = "button";
+          const checkBtn = btn("核验定位", () => {
+            dialog.close();
+            void verifyAndOpenTaskNote(i, "verify-only");
+          });
+          checkBtn.type = "button";
+          const copyLoc = btn("复制位置", () =>
+            copyText(loc, "已复制 " + loc),
+          );
+          copyLoc.type = "button";
+          act.append(openObs, openFile, checkBtn, copyLoc);
+          box.append(act);
+          return box;
+        })()
+      : null;
+
     modal(
       creating ? "添加任务" : "编辑任务",
       [
         ...(codeBar ? [codeBar] : []),
+        ...(noteCard ? [noteCard] : []),
         title,
         due.group,
         pair,
@@ -3179,10 +3301,14 @@ export function mount(host: HostBridge, name: string) {
       meta.append(el("span", i.estimatedMinutes + " 分钟"));
     if (i.blocked) meta.append(el("span", "等待依赖"));
     if (meta.children.length) box.append(meta);
-    if ((i.recurrence || i.remindAt) && i.status !== "done" && !selecting) {
+    const noteLink = getObsidianNoteLink(i);
+    if (
+      (((i.recurrence || i.remindAt) && i.status !== "done") || noteLink) &&
+      !selecting
+    ) {
       const plan = el("small");
       plan.className = "plan-actions";
-      if (i.recurrence) {
+      if (i.recurrence && i.status !== "done") {
         const skip = btn(repeatLabel(i.recurrence) + " · 跳过本次", () =>
           ask("跳过本次", i.title + " 将进入下一个周期。", "跳过本次", () =>
             advance(i, "skipped"),
@@ -3190,13 +3316,27 @@ export function mount(host: HostBridge, name: string) {
         );
         plan.append(skip);
       }
-      if (i.remindAt) {
+      if (i.remindAt && i.status !== "done") {
         const alarm = btn(reminderLabel(i), () => later(i));
         alarm.title = "稍后提醒";
         alarm.setAttribute("aria-label", "稍后提醒 " + i.title);
         plan.append(alarm);
       }
-      box.append(plan);
+      if (noteLink) {
+        const noteBtn = btn(formatNoteBadge(noteLink), () =>
+          verifyAndOpenTaskNote(i, "obsidian"),
+        );
+        noteBtn.title = [
+          formatNoteLocation(noteLink),
+          noteLink.heading ? "章节：" + noteLink.heading : "",
+          "点击核验并打开原文（只读）",
+        ]
+          .filter(Boolean)
+          .join("\n");
+        noteBtn.setAttribute("aria-label", "打开关联笔记 " + i.title);
+        plan.append(noteBtn);
+      }
+      if (plan.children.length) box.append(plan);
     }
     const rank = el("small", priorities[i.priority]);
     rank.className = "rank " + i.priority;
@@ -3758,7 +3898,560 @@ export function mount(host: HostBridge, name: string) {
     });
   }
 
+  function obsidianSources(): ObsidianSourceConfig[] {
+    return data?.meta.preferences.obsidianSources ?? [];
+  }
+
+  async function saveObsidianSources(
+    prev: ObsidianSourceConfig[],
+    next: ObsidianSourceConfig[],
+  ) {
+    await store.updateMeta((m) => {
+      const cur = m.preferences.obsidianSources ?? [];
+      if (JSON.stringify(cur) !== JSON.stringify(prev)) {
+        throw Error("Obsidian 索引配置已在另一端更新，请刷新后重试");
+      }
+      return {
+        ...m,
+        preferences: {
+          ...m.preferences,
+          obsidianSources: next,
+        },
+      };
+    });
+  }
+
+  function removeObsidianSource(source: ObsidianSourceConfig) {
+    ask(
+      "移除 Obsidian 索引目录？",
+      `${source.label}（${source.folderPath}）· 仅移除 Quiver 的只读索引配置，不会删除本地笔记或已导入任务。`,
+      "移除",
+      async () => {
+        const prev = obsidianSources();
+        const next = prev.filter((s) => s.id !== source.id);
+        await saveObsidianSources(prev, next);
+        await refreshAfterSave();
+        notify("已移除索引目录");
+      },
+    );
+  }
+
+  function editObsidianSource(
+    existing?: ObsidianSourceConfig,
+    defaultWorkspaceId?: string | null,
+  ) {
+    const form = buildSourceFormFields({
+      existing,
+      defaultWorkspaceId,
+      projects: projects(),
+      domainName,
+      pickFolder: host.pickFolder,
+    });
+    modal(
+      existing ? "编辑 Obsidian 索引目录" : "添加 Obsidian 索引目录",
+      form.fields,
+      async () => {
+        const val = form.readValue();
+        const prev = obsidianSources();
+        const next = existing
+          ? prev.map((s) =>
+              s.id === existing.id
+                ? {
+                    ...s,
+                    label: val.label,
+                    folderPath: val.folderPath,
+                    workspaceId: val.workspaceId,
+                    excludeDirs: val.excludeDirs,
+                    vaultName: val.vaultName,
+                  }
+                : s,
+            )
+          : [
+              ...prev,
+              obsidianSource(val.label, val.folderPath, {
+                workspaceId: val.workspaceId,
+                excludeDirs: val.excludeDirs,
+                vaultName: val.vaultName,
+                enabled: true,
+              }),
+            ];
+        await saveObsidianSources(prev, next);
+        notify(existing ? "已更新 Obsidian 索引目录" : "已添加 Obsidian 索引目录");
+      },
+    );
+    form.labelInput.focus();
+  }
+
+  function openObsidianManager() {
+    if (!host.scanObsidianSource) {
+      notify("当前宿主不支持 Obsidian 索引");
+      return;
+    }
+    const sources = obsidianSources();
+    const nodes: HTMLElement[] = [
+      el(
+        "small",
+        "只读索引选定目录的 Markdown 任务行，绝不写入 ID 或改动原笔记。",
+      ),
+    ];
+    if (!sources.length) {
+      nodes.push(el("p", "尚未添加 Obsidian 目录"));
+    }
+    for (const src of sources) {
+      const card = el("div");
+      card.className = "obsidian-source-row" + (src.enabled ? "" : " disabled");
+      const head = el("div");
+      head.className = "obsidian-source-head";
+      const title = el("strong", src.label);
+      title.title = src.label;
+      const proj = src.workspaceId
+        ? data.workspaces.find((w) => w.id === src.workspaceId && !w.deletedAt)
+            ?.name
+        : "收集箱";
+      head.append(title, el("small", proj || "收集箱"));
+      if (!src.enabled) {
+        const off = el("em", "已停用");
+        off.className = "paused-tag";
+        head.append(off);
+      }
+      const pathLine = el("small", src.folderPath);
+      const exLine = src.excludeDirs.length
+        ? el("small", "排除私密目录：" + src.excludeDirs.join(", "))
+        : null;
+      const acts = el("div");
+      acts.className = "obsidian-link-actions";
+      const scanBtn = btn("只读扫描", () => void openObsidianScan(src));
+      scanBtn.className = "primary";
+      scanBtn.disabled = !src.enabled;
+      const editBtn = btn("编辑", () => editObsidianSource(src));
+      const toggleBtn = btn(src.enabled ? "停用" : "启用", async () => {
+        const prev = obsidianSources();
+        const next = prev.map((s) =>
+          s.id === src.id ? { ...s, enabled: !s.enabled } : s,
+        );
+        await saveObsidianSources(prev, next);
+        await refreshAfterSave();
+        openObsidianManager();
+      });
+      const delBtn = btn("移除", () => removeObsidianSource(src));
+      acts.append(scanBtn, editBtn, toggleBtn, delBtn);
+      card.append(head, pathLine, ...(exLine ? [exLine] : []), acts);
+      nodes.push(card);
+    }
+    const addBtn = btn("＋ 添加 Obsidian 目录", () => editObsidianSource());
+    addBtn.className = "primary";
+    nodes.push(addBtn);
+    choices("Obsidian 笔记索引（只读）", nodes);
+  }
+
+  async function openVerifiedNote(
+    source: Pick<ObsidianSourceConfig, "folderPath" | "excludeDirs">,
+    relativePath: string,
+    mode: "obsidian" | "file",
+    vaultName?: string,
+    vaultRelPath?: string,
+    line?: number,
+  ) {
+    if (!host.openObsidianNote) {
+      await copyText(relativePath + (line ? ":" + line : ""), "已复制笔记位置");
+      return;
+    }
+    const res = await host.openObsidianNote({
+      folderPath: source.folderPath,
+      relativePath,
+      excludeDirs: source.excludeDirs,
+      mode,
+      ...(vaultName ? { vaultName } : {}),
+      ...(vaultRelPath ? { vaultRelPath } : {}),
+    });
+    if (res.ok) {
+      notify(
+        "已打开原文 · " + relativePath + (line ? ":" + line : ""),
+      );
+      return;
+    }
+    if (mode === "obsidian") {
+      showAlert(
+        res.message || "无法通过 Obsidian 打开",
+        "用系统默认应用打开",
+        () =>
+          void openVerifiedNote(
+            source,
+            relativePath,
+            "file",
+            vaultName,
+            vaultRelPath,
+            line,
+          ),
+      );
+      return;
+    }
+    showAlert(res.message || "打开原文失败", "复制位置", () =>
+      copyText(relativePath + (line ? ":" + line : ""), "已复制笔记位置"),
+    );
+  }
+
+  async function openObsidianScan(source: ObsidianSourceConfig) {
+    if (!host.scanObsidianSource) return notify("当前宿主不支持 Obsidian 索引");
+    choices("正在只读扫描 · " + source.label, [
+      el("p", "正在扫描 " + source.folderPath + " …"),
+    ]);
+    const result = await host.scanObsidianSource(source);
+    if (result.error) {
+      choices("扫描失败 · " + source.label, [
+        el("p", result.error),
+        el("small", source.folderPath),
+        btn("编辑索引目录", () => editObsidianSource(source)),
+      ]);
+      return;
+    }
+    const panel = buildScanPreviewPanel({
+      source,
+      result,
+      items: data.items,
+      projects: projects(),
+      domainName,
+      displayCode: (t) => displayShortCode(t, data.workspaces),
+      onImport: async (selectedTasks: ObsidianIndexedTask[], destWsId) => {
+        let imported = 0;
+        const createdSoFar = [...data.items];
+        for (const t of selectedTasks) {
+          const fresh = capture(t.title, destWsId);
+          const shortCode = nextShortCode(
+            createdSoFar,
+            data.workspaces,
+            destWsId,
+          );
+          const link = toObsidianNoteLink(source, t);
+          const nextTask: Task = {
+            ...fresh,
+            shortCode,
+            status:
+              t.status === "done" || t.status === "archived"
+                ? t.status
+                : destWsId
+                  ? t.status === "in_progress"
+                    ? "in_progress"
+                    : "todo"
+                  : "inbox",
+            completedAt: t.status === "done" ? new Date().toISOString() : null,
+            dueAt: t.dueAt,
+            tags: t.tags,
+            links: [link],
+            lastModifiedBy: name,
+          };
+          const saved = await store.create(nextTask);
+          createdSoFar.push(saved.record);
+          imported++;
+        }
+        dialog.close();
+        await refreshAfterSave();
+        notify(`已只读导入 ${imported} 条笔记任务`);
+      },
+      onOpenNote: async (t) => {
+        await openVerifiedNote(
+          source,
+          t.relativePath,
+          "obsidian",
+          t.vaultName ?? result.vaultName,
+          t.vaultRelPath,
+          t.line,
+        );
+      },
+      onEditExisting: (existingTask) => {
+        dialog.close();
+        edit(existingTask);
+      },
+    });
+    choices("Obsidian 只读索引 · " + source.label, [panel]);
+  }
+
+  async function rebindTaskNote(
+    task: Task,
+    nextLink: ObsidianNoteLinkData | null,
+    noticeText: string,
+  ) {
+    const latest =
+      data.items.find((x) => x.id === task.id && !x.deletedAt) ?? task;
+    await store.update(
+      store.baselineOf(latest),
+      withObsidianNoteLink(latest, nextLink),
+    );
+    await refreshAfterSave();
+    notify(noticeText);
+  }
+
+  async function verifyAndOpenTaskNote(
+    task: Task,
+    mode: "obsidian" | "file" | "verify-only",
+  ) {
+    const link = getObsidianNoteLink(task);
+    if (!link) return;
+    if (!host.verifyObsidianNote) {
+      await copyText(formatNoteLocation(link), "已复制笔记位置");
+      return;
+    }
+    const source = obsidianSources().find((s) => s.id === link.sourceId);
+    if (!source || !source.enabled) {
+      choices("Obsidian 索引目录未启用", [
+        el(
+          "p",
+          !source
+            ? "该任务关联的 Obsidian 索引目录已被移除，已暂停访问（Quiver 任务已保留）。"
+            : "该任务关联的 Obsidian 索引目录已停用，已暂停访问。",
+        ),
+        el("small", `${formatNoteLocation(link)}\n${link.rawLine}`),
+        btn("管理索引目录", () => openObsidianManager()),
+        btn("复制原位置", () =>
+          copyText(formatNoteLocation(link), "已复制位置"),
+        ),
+        btn("移除笔记引用", async () => {
+          await rebindTaskNote(task, null, "已移除笔记引用（任务已保留）");
+          dialog.close();
+        }),
+      ]);
+      return;
+    }
+
+    const res = await host.verifyObsidianNote(source, link);
+    const openMode = mode === "file" ? "file" : "obsidian";
+
+    if (res.status === "exact") {
+      if (mode === "verify-only") {
+        const nodes: HTMLElement[] = [
+          el(
+            "p",
+            res.fileChanged
+              ? "原笔记内容有改动，但对应任务行仍精确匹配。"
+              : "原笔记内容哈希与任务行均精确匹配。",
+          ),
+          el(
+            "small",
+            `${res.currentPath}:${res.currentLine}${res.currentHeading ? " · " + res.currentHeading : ""}`,
+          ),
+        ];
+        const b1 = btn("在 Obsidian 打开", async () => {
+          dialog.close();
+          await openVerifiedNote(
+            source,
+            res.currentPath ?? link.relativePath,
+            "obsidian",
+            res.vaultName ?? link.vaultName,
+            res.vaultRelPath ?? link.vaultRelPath,
+            res.currentLine ?? link.line,
+          );
+        });
+        b1.className = "primary";
+        nodes.push(
+          b1,
+          btn("默认应用打开", async () => {
+            dialog.close();
+            await openVerifiedNote(
+              source,
+              res.currentPath ?? link.relativePath,
+              "file",
+              res.vaultName ?? link.vaultName,
+              res.vaultRelPath ?? link.vaultRelPath,
+              res.currentLine ?? link.line,
+            );
+          }),
+        );
+        if (res.fileChanged) {
+          nodes.push(
+            btn("更新已存文件哈希", async () => {
+              await rebindTaskNote(
+                task,
+                linkFromVerifyHit(link, source, res),
+                "已同步最新笔记哈希",
+              );
+              dialog.close();
+            }),
+          );
+        }
+        choices("定位核验通过", nodes);
+        return;
+      }
+      await openVerifiedNote(
+        source,
+        res.currentPath ?? link.relativePath,
+        openMode,
+        res.vaultName ?? link.vaultName,
+        res.vaultRelPath ?? link.vaultRelPath,
+        res.currentLine ?? link.line,
+      );
+      if (res.fileChanged) {
+        notify("已打开原文（文件有改动，原任务行仍匹配）");
+      }
+      return;
+    }
+
+    if (res.status === "line-moved") {
+      const updateAndOpen = btn(
+        `更新行号（第 ${res.currentLine} 行）并打开`,
+        async () => {
+          const nextLink = linkFromVerifyHit(link, source, res);
+          await rebindTaskNote(task, nextLink, "已更新原文行号");
+          dialog.close();
+          await openVerifiedNote(
+            source,
+            nextLink.relativePath,
+            openMode,
+            nextLink.vaultName,
+            nextLink.vaultRelPath,
+            nextLink.line,
+          );
+        },
+      );
+      updateAndOpen.className = "primary";
+      choices("原文行号已变化", [
+        el("p", res.reason || "原笔记中的任务行位置已变化"),
+        el(
+          "small",
+          `${res.currentPath}:${res.currentLine}${res.currentHeading ? " · " + res.currentHeading : ""}`,
+        ),
+        updateAndOpen,
+        btn("仅打开原文", async () => {
+          dialog.close();
+          await openVerifiedNote(
+            source,
+            res.currentPath ?? link.relativePath,
+            openMode,
+            res.vaultName ?? link.vaultName,
+            res.vaultRelPath ?? link.vaultRelPath,
+            res.currentLine ?? link.line,
+          );
+        }),
+        btn("复制位置", () =>
+          copyText(`${res.currentPath}:${res.currentLine}`, "已复制位置"),
+        ),
+      ]);
+      return;
+    }
+
+    if (res.status === "relocated" && res.candidates?.[0]) {
+      const cand = res.candidates[0];
+      const confirmBtn = btn("确认新位置并打开", async () => {
+        const nextLink = linkFromCandidate(link, source, cand);
+        await rebindTaskNote(task, nextLink, "已确认并更新笔记定位");
+        dialog.close();
+        await openVerifiedNote(
+          source,
+          nextLink.relativePath,
+          openMode,
+          nextLink.vaultName,
+          nextLink.vaultRelPath,
+          nextLink.line,
+        );
+      });
+      confirmBtn.className = "primary";
+      choices("检测到笔记移动或重命名", [
+        el("p", res.reason || "检测到原笔记位置变更，请确认后再跳转。"),
+        el("small", `原位置：${formatNoteLocation(link)}`),
+        el(
+          "small",
+          `候选位置：${cand.relativePath}:${cand.line}${cand.heading ? " · " + cand.heading : ""}`,
+        ),
+        confirmBtn,
+        btn("仅更新定位", async () => {
+          await rebindTaskNote(
+            task,
+            linkFromCandidate(link, source, cand),
+            "已更新笔记定位",
+          );
+          dialog.close();
+        }),
+        btn("复制原位置", () =>
+          copyText(formatNoteLocation(link), "已复制原位置"),
+        ),
+      ]);
+      return;
+    }
+
+    if (res.status === "ambiguous" && res.candidates?.length) {
+      const candBtns = res.candidates.slice(0, 12).map((cand) => {
+        const b = btn("", async () => {
+          const nextLink = linkFromCandidate(link, source, cand);
+          await rebindTaskNote(task, nextLink, "已绑定所选笔记位置");
+          dialog.close();
+          await openVerifiedNote(
+            source,
+            nextLink.relativePath,
+            openMode,
+            nextLink.vaultName,
+            nextLink.vaultRelPath,
+            nextLink.line,
+          );
+        });
+        b.className = "obsidian-candidate-btn";
+        b.append(
+          el("span", `${cand.relativePath}:${cand.line}`),
+          el(
+            "small",
+            [cand.heading, cand.rawLine.trim()].filter(Boolean).join(" · "),
+          ),
+        );
+        return b;
+      });
+      choices("存在多处匹配 · 已暂停自动跳转", [
+        el("p", res.reason || "找到多处可能匹配，请手动选择目标，避免误跳。"),
+        ...candBtns,
+        btn("保留任务，暂不跳转", () => dialog.close()),
+      ]);
+      return;
+    }
+
+    if (res.status === "missing-line") {
+      choices("原任务行已变动（任务已保留）", [
+        el("p", res.reason || "原文件存在但未找到该任务行"),
+        el("small", `${formatNoteLocation(link)}\n${link.rawLine}`),
+        btn("打开原文件核对", async () => {
+          dialog.close();
+          await openVerifiedNote(
+            source,
+            res.currentPath ?? link.relativePath,
+            openMode,
+            res.vaultName ?? link.vaultName,
+            res.vaultRelPath ?? link.vaultRelPath,
+          );
+        }),
+        btn("复制原位置", () =>
+          copyText(formatNoteLocation(link), "已复制原位置"),
+        ),
+        btn("移除笔记引用", async () => {
+          await rebindTaskNote(task, null, "已移除笔记引用（任务已保留）");
+          dialog.close();
+        }),
+      ]);
+      return;
+    }
+
+    choices(
+      res.status === "excluded"
+        ? "路径已隔离（位于排除目录）"
+        : res.status === "error"
+          ? "无法访问 Obsidian 目录"
+          : "原笔记无法定位（任务已保留）",
+      [
+        el("p", res.reason || "原笔记不可访问或无法可靠匹配"),
+        el("small", `${formatNoteLocation(link)}\n${link.rawLine}`),
+        ...(res.status === "error"
+          ? [btn("管理索引目录", () => openObsidianManager())]
+          : []),
+        btn("复制原位置", () =>
+          copyText(formatNoteLocation(link), "已复制原位置"),
+        ),
+        btn("移除笔记引用", async () => {
+          await rebindTaskNote(task, null, "已移除笔记引用（任务已保留）");
+          dialog.close();
+        }),
+      ],
+    );
+  }
+
   menu.append(
+    ...(host.scanObsidianSource
+      ? [btn("Obsidian 笔记索引", openObsidianManager)]
+      : []),
     btn("手动专注", openFocus),
     btn("任务提醒", reminderList),
     btn("提醒与免打扰", openReminders),

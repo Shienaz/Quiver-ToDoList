@@ -23,8 +23,9 @@
 
 ## Highlights
 
-- **Reminders and recurring tasks (0.2.4)** — Choose one installation for notifications, defer them overnight, and snooze an individual reminder. Complete or skip a single occurrence without shifting the rest of a series.
-- **Manual focus (0.2.4)** — Find a task that fits your time, energy and current client, with an optional cooldown filter. No external API or quota detection.
+- **Obsidian read-only index & note jump (`0.3.0`)** — Pick specific Obsidian folders (with optional private subdirectory exclusions), scan Markdown task lines read-only without ever writing IDs or modifying original notes, selectively import tasks into Quiver, and jump back to the original note with SHA-256 verification and safe relocation prompts (never mis-jumping on renamed or same-named files).
+- **Reminders and recurring tasks (`0.2.4`)** — Choose one installation for notifications, defer them overnight, and snooze an individual reminder. Complete or skip a single occurrence without shifting the rest of a series.
+- **Manual focus (`0.2.4`)** — Find a task that fits your time, energy and current client, with an optional cooldown filter. No external API or quota detection.
 
 - **Resume Last Work (`0.2.2`)** — Keep a lightweight manual summary per project (*Done*, *Blockers*, *Next Step* linked to an open task or one-sentence leave prompt, and *Paused* status). Checking off a project's next-step task prompts you to pick the next item.
 - **Local Resource Check & Safe Open (`0.2.2`)** — Attach local folders, Git repositories, notes, files, or URLs alongside Orca workspaces. Quiver verifies paths on disk, detects Git branch changes without ever auto-checking-out or overwriting, and keeps your saved summary with one-click rebinding if a path moves.
@@ -70,7 +71,7 @@ Download the latest release from [GitHub Releases](https://github.com/Shienaz/Qu
 
 ## Permissions Transparency (Orca)
 
-Quiver declares `storage:own`, `workspace:read` and, starting with 0.2.4, `notifications:show`. Orca may ask for approval on upgrade. Notifications are off by default. The `trusted-worker` can submit notifications for this installation when selected, read/write your local `~/QuiverTasks` shards, check/open local resources you explicitly attach to a project, and query/switch Orca workspaces (`workspace.list`, `project.list`, `workspace.open`). It makes **no network requests**, reads **no credentials or SSH keys**, never runs arbitrary shell commands (only invokes the OS native file/URL opener on explicit user click), and never modifies terminals or agents.
+Quiver declares `storage:own`, `workspace:read` and `notifications:show` (unchanged in `0.3.0` — read-only Obsidian indexing requires **zero** extra permissions). Notifications are off by default. The `trusted-worker` can submit notifications for this installation when selected, read/write your local `~/QuiverTasks` shards, read-only index/verify Obsidian directories you explicitly add (respecting your excluded private subdirectories and never modifying any note), check/open local resources you explicitly attach to a project, and query/switch Orca workspaces (`workspace.list`, `project.list`, `workspace.open`). It makes **no network requests**, reads **no credentials or SSH keys**, never runs arbitrary shell commands (only invokes the OS native file/URL opener on explicit user click), and never modifies terminals or agents.
 
 ## Monorepo Layout
 
@@ -86,6 +87,13 @@ Quiver-ToDoList/
 ```
 
 ## Release Notes
+
+### 0.3.0 · Obsidian read-only index & original-note jump
+
+- **Scoped Read-Only Indexing**: Open **更多操作 → Obsidian 笔记索引** or a project's **Obsidian 索引目录** section to pick specific local folders and optionally list excluded private subdirectories (e.g. `Private, 日记`). Quiver scans Markdown task lines strictly read-only — it skips frontmatter, fenced code blocks, HTML comments, `.obsidian`/`.git`/`.trash`/`node_modules`, excluded paths, and escaping symlinks, and **never writes IDs or modifies original note files** (file SHA-256 remains unchanged).
+- **Selective Import & Deduplication**: Preview scanned tasks grouped by file with line numbers, headings, tags, and due dates, filter open or unimported items, and import selected tasks into a project or Inbox while storing full source fingerprints (`fileHash`, `lineHash`, `textHash`, `contextHash`) in `Item.links` (`schemaVersion: 1` compatible). Snapshot imports preserve each device's local Obsidian index sources and privacy exclusions.
+- **Verified Jump & Safe Relocation**: Click a task's `笔记 · file:line` badge or the **关联 Obsidian 原文** card in the editor to verify the note before jumping via `obsidian://open` or the OS default app. Moved lines, moved/renamed notes (matched by content/line hash, never by filename alone), and duplicate matches pause with an explicit confirmation or candidate picker so Quiver never mis-jumps to a same-named file. Missing notes or deleted lines keep your Quiver task intact.
+- **Desktop CI Reliability**: Hardened `.github/workflows/desktop.yml` macOS/Linux Rust toolchain setup with `dtolnay/rust-toolchain@stable` (`RUSTUP_USE_CURL=1`) and non-multiplexed Cargo HTTP settings.
 
 ### 0.2.4 · Recurring tasks, reminders and manual focus
 
@@ -140,8 +148,10 @@ node --import tsx scripts/sidebar-concurrency.mjs
 node --import tsx scripts/sidebar-projects.mjs
 node --import tsx scripts/sidebar-resume.mjs
 node --import tsx scripts/sidebar-planning.mjs
+node --import tsx scripts/sidebar-obsidian.mjs
 cargo build --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
 node --import tsx scripts/cross-process-race.mjs
+node --import tsx scripts/obsidian-parity.mjs
 ```
 
 Build the Windows desktop bundle with `pnpm --filter @quiver/desktop bundle`. Rehearse or publish the Orca plugin with `pnpm release:orca` / `pnpm release:orca --publish`.

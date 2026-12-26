@@ -3,6 +3,11 @@ import {
   isSafeUrl,
   type ConditionalWriteResult,
   type HostBridge,
+  type ObsidianNoteLinkData,
+  type ObsidianOpenRequest,
+  type ObsidianScanResult,
+  type ObsidianSourceConfig,
+  type ObsidianVerifyResult,
   type ResourceCheckInput,
   type ResourceStatus,
   type WriteExpectation,
@@ -91,6 +96,23 @@ const OrcaHostBridge: HostBridge = {
       JSON.stringify(item),
     );
   },
+  scanObsidianSource: (source: ObsidianSourceConfig) =>
+    rpc<ObsidianScanResult>("scanObsidianSource", "", JSON.stringify(source)),
+  verifyObsidianNote: (
+    source: ObsidianSourceConfig,
+    link: ObsidianNoteLinkData,
+  ) =>
+    rpc<ObsidianVerifyResult>(
+      "verifyObsidianNote",
+      "",
+      JSON.stringify({ source, link }),
+    ),
+  openObsidianNote: (req: ObsidianOpenRequest) =>
+    rpc<{ ok: boolean; message?: string; via?: "obsidian" | "file" }>(
+      "openObsidianNote",
+      "",
+      JSON.stringify(req),
+    ),
   onCommand(fn) {
     const d = orca.plugin.on("quiver.command", (payload) => {
       const obj =

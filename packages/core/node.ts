@@ -47,6 +47,11 @@ export {
   openLocalResource,
   type SpawnLauncher,
 } from "./node-resources";
+export {
+  scanObsidianSource,
+  verifyObsidianNote,
+  openObsidianNote,
+} from "./node-obsidian";
 export class NodeFsAdapter implements StorageAdapter {
   private own = new Map<string, string>();
   private lockTimeoutMs: number;

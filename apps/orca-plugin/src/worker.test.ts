@@ -378,3 +378,116 @@ test("0.2.4: the selected Orca worker catches up privately on startup and respec
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("0.3.0: Orca worker performs read-only Obsidian scan, safe verification/relocation, and blocks private exclusions", async () => {
+  const root = await mkdtemp(join(tmpdir(), "quiver-030-"));
+  const vault = join(root, "Vault");
+  const folder = join(vault, "Notes");
+  const priv = join(folder, "Private");
+  await mkdir(join(vault, ".obsidian"), { recursive: true });
+  await mkdir(priv, { recursive: true });
+  const notePath = join(folder, "plan.md");
+  const body = "# 论文\n- [ ] 检查实验表格 #科研 [due:: 2027-03-01]\n";
+  await writeFile(notePath, body, "utf8");
+  await writeFile(join(priv, "diary.md"), "- [ ] 私密条目\n", "utf8");
+
+  const host = mockHost({
+    storage: { root },
+    results: { "statusBar.update": { ok: true } },
+  });
+  const worker = await mountWorker(main, { host });
+  try {
+    const rpc = (op: string, value: unknown) =>
+      worker.request("quiver.rpc", { op, path: "", value: JSON.stringify(value) });
+    const source = {
+      id: "obs_01J00000000000000000000001",
+      label: "研究笔记",
+      folderPath: folder,
+      workspaceId: null,
+      excludeDirs: ["Private"],
+      enabled: true,
+      addedAt: "2026-12-26T00:00:00.000Z",
+    };
+
+    const scanned = (await rpc("scanObsidianSource", source)) as {
+      vaultName?: string;
+      scannedFiles: number;
+      excludedEntries: number;
+      tasks: {
+        relativePath: string;
+        line: number;
+        title: string;
+        rawLine: string;
+        lineHash: string;
+        textHash: string;
+        contextHash: string;
+        fileHash: string;
+        vaultName?: string;
+        vaultRelPath?: string;
+      }[];
+    };
+    assert.equal(scanned.vaultName, "Vault");
+    assert.equal(scanned.scannedFiles, 1);
+    assert.equal(scanned.excludedEntries, 1);
+    assert.equal(scanned.tasks.length, 1);
+    assert.equal(scanned.tasks[0].relativePath, "plan.md");
+
+    const t = scanned.tasks[0];
+    const link = {
+      type: "obsidian-note",
+      sourceId: source.id,
+      rootPath: folder,
+      relativePath: t.relativePath,
+      line: t.line,
+      rawLine: t.rawLine,
+      lineHash: t.lineHash,
+      textHash: t.textHash,
+      contextHash: t.contextHash,
+      fileHash: t.fileHash,
+      vaultName: t.vaultName,
+      vaultRelPath: t.vaultRelPath,
+    };
+
+    const vExact = (await rpc("verifyObsidianNote", { source, link })) as {
+      status: string;
+      canOpen: boolean;
+    };
+    assert.equal(vExact.status, "exact");
+    assert.equal(vExact.canOpen, true);
+
+    // Move note + plant same-name decoy -> must relocate to real file, never decoy
+    await mkdir(join(folder, "sub"), { recursive: true });
+    await writeFile(join(folder, "sub", "moved.md"), body, "utf8");
+    await rm(notePath);
+    await mkdir(join(folder, "decoy"), { recursive: true });
+    await writeFile(join(folder, "decoy", "plan.md"), "- [ ] 干扰项\n", "utf8");
+
+    const vMoved = (await rpc("verifyObsidianNote", { source, link })) as {
+      status: string;
+      canOpen: boolean;
+      candidates?: { relativePath: string }[];
+    };
+    assert.equal(vMoved.status, "relocated");
+    assert.equal(vMoved.canOpen, false);
+    assert.equal(vMoved.candidates?.[0]?.relativePath, "sub/moved.md");
+
+    // Private exclusion blocked on verify & open
+    const vPriv = (await rpc("verifyObsidianNote", {
+      source,
+      link: { ...link, relativePath: "Private/diary.md" },
+    })) as { status: string; canOpen: boolean };
+    assert.equal(vPriv.status, "excluded");
+    assert.equal(vPriv.canOpen, false);
+
+    const openBlocked = (await rpc("openObsidianNote", {
+      folderPath: folder,
+      relativePath: "Private/diary.md",
+      excludeDirs: ["Private"],
+      mode: "file",
+    })) as { ok: boolean };
+    assert.equal(openBlocked.ok, false);
+  } finally {
+    await worker.deactivate();
+    await rm(root, { recursive: true, force: true });
+  }
+});

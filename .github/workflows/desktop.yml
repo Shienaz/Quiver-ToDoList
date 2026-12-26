@@ -22,9 +22,21 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @quiver/desktop build
+      - uses: dtolnay/rust-toolchain@stable
+        timeout-minutes: 10
+        env:
+          RUSTUP_USE_CURL: "1"
+          RUSTUP_IO_THREADS: "2"
       - working-directory: apps/desktop
+        timeout-minutes: 25
+        env:
+          CARGO_HTTP_MULTIPLEXING: "false"
+          CARGO_NET_RETRY: "5"
+          CARGO_HTTP_TIMEOUT: "60"
+          CARGO_TERM_COLOR: always
         run: |
-          rustup default stable
+          rustc --version
+          cargo --version
           cargo test --manifest-path src-tauri/Cargo.toml --locked
           mkdir -p out
           if [ "$RUNNER_OS" = Linux ]; then

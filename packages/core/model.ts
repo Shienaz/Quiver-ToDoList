@@ -76,6 +76,40 @@ export const ReminderSettings = z
 export type ReminderPrefs = z.infer<typeof ReminderSettings>;
 export type Receiver = NonNullable<ReminderPrefs["receiver"]>;
 
+export const ObsidianSource = z
+  .object({
+    id: id("obs"),
+    label: str.min(1),
+    folderPath: str.min(1),
+    workspaceId: id("ws").nullable().default(null),
+    excludeDirs: str.array().default([]),
+    vaultName: str.optional(),
+    enabled: bool.default(true),
+    addedAt: time.default(now),
+  })
+  .passthrough();
+export type ObsidianSourceConfig = z.infer<typeof ObsidianSource>;
+
+export const ObsidianNoteLink = z
+  .object({
+    type: z.literal("obsidian-note"),
+    sourceId: str.min(1),
+    rootPath: str.min(1),
+    relativePath: str.min(1),
+    line: num.int().min(1),
+    heading: str.optional(),
+    rawLine: str.min(1),
+    lineHash: str.min(1),
+    textHash: str.min(1),
+    contextHash: str.min(1),
+    fileHash: str.min(1),
+    vaultName: str.optional(),
+    vaultRelPath: str.optional(),
+    indexedAt: time.optional(),
+  })
+  .passthrough();
+export type ObsidianNoteLinkData = z.infer<typeof ObsidianNoteLink>;
+
 export const Meta = z
   .object({
     ...base,
@@ -102,6 +136,7 @@ export const Meta = z
     preferences: z
       .object({
         reminders: ReminderSettings.optional(),
+        obsidianSources: z.array(ObsidianSource).optional(),
         projectView: z.enum(["today", "projects", "inbox", "ddl"]).optional(),
         domains: z
           .array(z.object({ id: str, label: str }).passthrough())
@@ -269,6 +304,28 @@ export const capture = (title: string, workspaceId: string | null = null) =>
 
 export const space = (name: string) =>
   Workspace.parse({ id: "ws_" + ulid(), name });
+
+export const obsidianSource = (
+  label: string,
+  folderPath: string,
+  options?: {
+    workspaceId?: string | null;
+    excludeDirs?: string[];
+    vaultName?: string;
+    enabled?: boolean;
+  },
+): ObsidianSourceConfig =>
+  ObsidianSource.parse({
+    id: "obs_" + ulid(),
+    label: label.trim(),
+    folderPath: folderPath.trim(),
+    workspaceId: options?.workspaceId ?? null,
+    excludeDirs: options?.excludeDirs ?? [],
+    ...(options?.vaultName?.trim()
+      ? { vaultName: options.vaultName.trim() }
+      : {}),
+    enabled: options?.enabled ?? true,
+  });
 
 export const resourceRef = (
   kind: ResourceKindType,

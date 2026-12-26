@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod obsidian;
 mod storage;
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
@@ -411,6 +412,18 @@ fn perform_file_op(
     if op == "openResource" {
         let parsed: Value = serde_json::from_str(v)?;
         return Ok(open_one_resource(&parsed));
+    }
+    if op == "scanObsidianSource" {
+        let parsed: Value = serde_json::from_str(v)?;
+        return Ok(obsidian::scan_obsidian_source(&parsed));
+    }
+    if op == "verifyObsidianNote" {
+        let parsed: Value = serde_json::from_str(v)?;
+        return Ok(obsidian::verify_obsidian_note(&parsed));
+    }
+    if op == "openObsidianNote" {
+        let parsed: Value = serde_json::from_str(v)?;
+        return Ok(obsidian::open_obsidian_note(&parsed));
     }
     if op == "list" && matches!(p, "items" | "workspaces") {
         let dir = storage::canonical_root(root).join(p);

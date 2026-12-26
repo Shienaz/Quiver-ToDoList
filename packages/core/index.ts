@@ -16,6 +16,7 @@ export * from "./model";
 export * from "./planning";
 export * from "./reminders";
 export * from "./projects";
+export * from "./obsidian";
 const now = () => new Date().toISOString();
 
 export type WriteExpectation = { checkProject?: boolean } & (
@@ -95,6 +96,16 @@ export interface HostBridge {
   openResource?(
     item: ResourceCheckInput,
   ): Promise<{ ok: boolean; message?: string }>;
+  scanObsidianSource?(
+    source: import("./model").ObsidianSourceConfig,
+  ): Promise<import("./obsidian").ObsidianScanResult>;
+  verifyObsidianNote?(
+    source: import("./model").ObsidianSourceConfig,
+    link: import("./model").ObsidianNoteLinkData,
+  ): Promise<import("./obsidian").ObsidianVerifyResult>;
+  openObsidianNote?(
+    req: import("./obsidian").ObsidianOpenRequest,
+  ): Promise<{ ok: boolean; message?: string; via?: "obsidian" | "file" }>;
   pickFolder?(): Promise<string | null>;
   pickFile?(): Promise<string | null>;
   pin?(): Promise<boolean>;
@@ -489,6 +500,7 @@ export type EditableTaskField =
   | "reminder"
   | "occurrences"
   | "cooldownFriendly"
+  | "links"
   | "status"
   | "deletedAt";
 
@@ -518,6 +530,7 @@ const DIFF_FIELDS: EditableTaskField[] = [
   "reminder",
   "occurrences",
   "cooldownFriendly",
+  "links",
   "status",
   "deletedAt",
 ];
@@ -1169,11 +1182,16 @@ export class Store {
           Date.parse(current.meta.updatedAt));
     if (metaNewer) {
       // Importing a snapshot must not delegate notification delivery to another
-      // machine, opt this installation in or change lock-screen privacy.
+      // machine, opt this installation in, change lock-screen privacy or alter
+      // this device's local Obsidian read-only index scope / privacy exclusions.
       if (current.meta.preferences.reminders)
         incoming.meta.preferences.reminders =
           current.meta.preferences.reminders;
       else delete incoming.meta.preferences.reminders;
+      if (current.meta.preferences.obsidianSources)
+        incoming.meta.preferences.obsidianSources =
+          current.meta.preferences.obsidianSources;
+      else delete incoming.meta.preferences.obsidianSources;
       try {
         const res = await this.writeConditional(
           "meta.json",

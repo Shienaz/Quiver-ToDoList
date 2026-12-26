@@ -3,6 +3,11 @@ import { Store, deliverReminders } from "@quiver/core";
 import type {
   HostBridge,
   ConditionalWriteResult,
+  ObsidianNoteLinkData,
+  ObsidianOpenRequest,
+  ObsidianScanResult,
+  ObsidianSourceConfig,
+  ObsidianVerifyResult,
   ResourceCheckInput,
   ResourceStatus,
   ShardBundle,
@@ -60,6 +65,23 @@ const bridge: HostBridge = {
       "openResource",
       "",
       JSON.stringify(item),
+    ),
+  scanObsidianSource: (source: ObsidianSourceConfig) =>
+    call<ObsidianScanResult>("scanObsidianSource", "", JSON.stringify(source)),
+  verifyObsidianNote: (
+    source: ObsidianSourceConfig,
+    link: ObsidianNoteLinkData,
+  ) =>
+    call<ObsidianVerifyResult>(
+      "verifyObsidianNote",
+      "",
+      JSON.stringify({ source, link }),
+    ),
+  openObsidianNote: (req: ObsidianOpenRequest) =>
+    call<{ ok: boolean; message?: string; via?: "obsidian" | "file" }>(
+      "openObsidianNote",
+      "",
+      JSON.stringify(req),
     ),
   pickFolder: () => core.invoke("pick_folder", {}),
   pickFile: () => core.invoke("pick_file", {}),
