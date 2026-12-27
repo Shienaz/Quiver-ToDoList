@@ -65,8 +65,7 @@ const bridge: HostBridge = {
     setInk: (ink: DesktopInkMode) => call<DesktopWindowState>("setInk", ink),
     setGlassOpacity: (opacity: number) =>
       call<DesktopWindowState>("setGlassOpacity", String(Math.round(opacity))),
-    setSolidFallback: (enabled: boolean) =>
-      call<DesktopWindowState>("setSolidFallback", enabled ? "true" : "false"),
+    setMaterial: (material) => call<DesktopWindowState>("setMaterial", material),
     setClickThrough: (enabled: boolean) =>
       call<DesktopWindowState>("setClickThrough", enabled ? "true" : "false"),
     setPrivacyBlur: (enabled: boolean) =>

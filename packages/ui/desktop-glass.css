@@ -266,7 +266,7 @@
 }
 
 /* High-Contrast Solid Fallback */
-:root[data-surface="widget"][data-solid="true"] .lg-shell {
+:root[data-surface="widget"][data-material="solid"] .lg-shell {
   background: var(--lg-solid-bg);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
@@ -275,8 +275,8 @@
   box-shadow: none;
 }
 
-:root[data-surface="widget"][data-solid="true"] .lg-shell::before,
-:root[data-surface="widget"][data-solid="true"] .lg-shell::after {
+:root[data-surface="widget"][data-material="solid"] .lg-shell::before,
+:root[data-surface="widget"][data-material="solid"] .lg-shell::after {
   display: none;
 }
 
@@ -342,8 +342,9 @@ body.mini-pill .lg-toast {
 
 .lg-clock-wrap {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 7px;
+  gap: 1px 7px;
   min-width: 0;
 }
 
@@ -359,6 +360,8 @@ body.mini-pill .lg-toast {
   font-size: 0.82rem;
   color: var(--lg-muted);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .lg-sub-lead {
@@ -514,6 +517,8 @@ body.mini-pill .lg-toast {
 /* Expandable Glass Drawers (Calendar / Focus / Search) */
 .lg-drawer {
   flex: none;
+  max-height: max(88px, 100dvh - 346px);
+  overflow-y: auto;
   border-radius: 16px;
   padding: 8px 9px;
   background: var(--lg-pill-bg);
@@ -809,6 +814,7 @@ body.mini-pill .lg-toast {
   flex: 1;
   min-width: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 3px;
 }
 
@@ -833,6 +839,7 @@ body.mini-pill .lg-toast {
 
 .lg-row-meta {
   display: flex;
+  overflow-wrap: anywhere;
   flex-wrap: wrap;
   align-items: center;
   gap: 5px;
@@ -1585,5 +1592,15 @@ body.privacy-blur .lg-pill-bar:hover .sensitive-text {
   .lg-chip {
     padding: 3px 7px;
     font-size: 0.76rem;
+  }
+}
+
+/* A calendar, a date filter and a running timer can coexist at minimum height. */
+@media (max-height: 500px) {
+  body:not(.mini-pill) .lg-shell {
+    overflow-y: auto;
+  }
+  .lg-body {
+    min-height: 84px;
   }
 }

@@ -89,6 +89,14 @@ Quiver-ToDoList/
 
 ## Release Notes
 
+### 0.3.2 · Floating Ink and Orca workspace switching
+
+Choose **设置 → 外观与停靠 → 浮墨** for a borderless view that leaves the wallpaper sharp. The dot above the ridgeline tracks local time from midnight to midnight. The widget uses a stronger background while you interact with it or open an editor. It never samples your screen. Choose white lettering on dark backgrounds or dark lettering on light ones, and increase the veil on busy wallpapers. Glass remains the default. The desktop app remembers your choice locally.
+
+The desktop widget keeps task and project drafts across appearance changes, folding and background refreshes. Quick capture clears submitted text after a successful write. The task list rolls over at local midnight.
+
+Orca now discards stale workspace responses after a switch and shares a single fresh query across concurrent readers. The sidebar retains the host theme and existing permissions.
+
 ### 0.3.1 · Apple-Style Transparent Liquid Glass Primary Widget, Desktop Layer & Pomodoro Studio
 
 - **Unified Transparent Apple Liquid Glass (No Light/Dark Split)**: Desktop drops separate Light/Dark themes in favor of a clear neutral refractive Liquid Glass surface (Windows 11 DWM native rounded corners + always-translucent `SetWindowCompositionAttribute(ACCENT_ENABLE_ACRYLICBLURBEHIND)` neutral real-time Gaussian blur that stays crystal-clear even when unfocused or while Settings is open; macOS 26 `LiquidGlassClear` / always-active `HudWindow` fallback; layered top-left caustic sheen, bottom-right prism refraction, specular bevels, and floating pill lenses). Includes enlarged desktop typography (`16.5px` base), a live glass-veil slider (`8%–55%`, default `18%`), one-click **Ink Inversion** (`浅色白字 / 深色墨字`) for dark, colorful, or pure-white wallpapers, and a **高对比纯色兜底** fallback toggle.

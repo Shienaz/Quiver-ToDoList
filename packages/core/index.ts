@@ -82,6 +82,7 @@ export interface ResourceStatus {
 }
 
 export type DesktopInkMode = "light" | "dark";
+export type DesktopMaterial = "glass" | "ink" | "solid";
 export type DesktopWindowLayer = "top" | "normal" | "bottom";
 export type DesktopSurface = "widget" | "settings";
 export type DesktopDockCorner = "top-right" | "bottom-right" | "top-left" | "center";
@@ -101,7 +102,7 @@ export interface DesktopWindowState {
   privacyBlur: boolean;
   ink: DesktopInkMode;
   glassOpacity: number;
-  solidFallback: boolean;
+  material: DesktopMaterial;
 }
 
 export interface DesktopBridge {
@@ -113,7 +114,7 @@ export interface DesktopBridge {
   setWindowLayer(layer: DesktopWindowLayer): Promise<DesktopWindowState>;
   setInk(ink: DesktopInkMode): Promise<DesktopWindowState>;
   setGlassOpacity(opacity: number): Promise<DesktopWindowState>;
-  setSolidFallback(enabled: boolean): Promise<DesktopWindowState>;
+  setMaterial(material: DesktopMaterial): Promise<DesktopWindowState>;
   setClickThrough(enabled: boolean): Promise<DesktopWindowState>;
   setPrivacyBlur(enabled: boolean): Promise<DesktopWindowState>;
   dockWindow(corner: DesktopDockCorner): Promise<DesktopWindowState>;

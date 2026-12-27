@@ -651,15 +651,15 @@ fn perform_state_op(
             desktop::emit_desktop_state(a, &prefs);
             Ok(prefs.state_json(surface))
         }
-        "setSolidFallback" => {
-            let enabled = p == "true" || v == "true";
+        "setMaterial" => {
+            let material = desktop::WidgetMaterial::parse(p).ok_or("invalid widget material")?;
             let prefs = {
                 let mut s = state.lock().map_err(|_| "state")?;
-                s.prefs.solid_fallback = enabled;
+                s.prefs.material = material;
                 s.prefs.clone()
             };
             if let Some(w) = a.get_webview_window("main") {
-                desktop::apply_glass_material(&w, prefs.solid_fallback);
+                desktop::apply_material(&w, prefs.material);
             }
             schedule_persist_settings(a);
             desktop::emit_desktop_state(a, &prefs);
@@ -820,7 +820,7 @@ async fn local(
             | "setMiniPill"
             | "setWindowLayer"
             | "setInk"
-            | "setSolidFallback"
+            | "setMaterial"
             | "setGlassOpacity"
             | "setClickThrough"
             | "setPrivacyBlur"
@@ -971,7 +971,7 @@ fn main() {
                 std::thread::sleep(std::time::Duration::from_secs(30));
                 let _ = heartbeat.emit_to("main", "reminder-tick", ());
             });
-            let display = MenuItem::with_id(a, "show", "显示液态玻璃挂件", true, None::<&str>)?;
+            let display = MenuItem::with_id(a, "show", "显示桌面挂件", true, None::<&str>)?;
             let pill = MenuItem::with_id(a, "toggle_pill", "切换极简胶囊条", true, None::<&str>)?;
             let bottom = MenuItem::with_id(a, "toggle_bottom", "切换始终置于最底端", true, None::<&str>)?;
             let ink = MenuItem::with_id(a, "toggle_ink", "切换文字反色（白字/深字）", true, None::<&str>)?;

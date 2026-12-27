@@ -63,11 +63,37 @@ impl Bounds {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WidgetMaterial {
+    Glass,
+    Ink,
+    Solid,
+}
+
+impl WidgetMaterial {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "glass" => Some(Self::Glass),
+            "ink" => Some(Self::Ink),
+            "solid" => Some(Self::Solid),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Glass => "glass",
+            Self::Ink => "ink",
+            Self::Solid => "solid",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct DesktopPrefs {
     pub ink: String,
     pub glass_opacity: u32,
-    pub solid_fallback: bool,
+    pub material: WidgetMaterial,
     pub window_layer: String,
     pub mini_pill: bool,
     pub click_through: bool,
@@ -82,7 +108,7 @@ impl Default for DesktopPrefs {
         Self {
             ink: "light".into(),
             glass_opacity: 18,
-            solid_fallback: false,
+            material: WidgetMaterial::Glass,
             window_layer: "top".into(),
             mini_pill: false,
             click_through: false,
@@ -126,9 +152,17 @@ impl DesktopPrefs {
     pub fn from_settings(v: &Value) -> Self {
         let glass_v2 = v["glassVersion"].as_u64().unwrap_or(0) >= GLASS_SCHEMA_VERSION;
         let ink = normalize_ink(v["ink"].as_str());
-        let solid_fallback = v["solidFallback"]
-            .as_bool()
-            .unwrap_or_else(|| v["material"].as_str() == Some("solid"));
+        // Respect both the v1 "material" and the v2 solid fallback when upgrading.
+        let material = v["widgetMaterial"]
+            .as_str()
+            .and_then(WidgetMaterial::parse)
+            .unwrap_or_else(|| {
+                if v["solidFallback"].as_bool().unwrap_or(v["material"] == "solid") {
+                    WidgetMaterial::Solid
+                } else {
+                    WidgetMaterial::Glass
+                }
+            });
         let glass_opacity = if glass_v2 {
             v["glassOpacity"]
                 .as_u64()
@@ -148,7 +182,7 @@ impl DesktopPrefs {
         Self {
             ink,
             glass_opacity,
-            solid_fallback,
+            material,
             window_layer,
             mini_pill: v["miniPill"].as_bool().unwrap_or(false),
             // Never start locked in click-through across restarts so user always has control.
@@ -173,7 +207,7 @@ impl DesktopPrefs {
             "privacyBlur": self.privacy_blur,
             "ink": self.ink,
             "glassOpacity": self.glass_opacity,
-            "solidFallback": self.solid_fallback
+            "material": self.material.name()
         })
     }
 
@@ -184,7 +218,8 @@ impl DesktopPrefs {
         obj.insert("glassVersion".into(), json!(GLASS_SCHEMA_VERSION));
         obj.insert("ink".into(), json!(self.ink));
         obj.insert("glassOpacity".into(), json!(self.glass_opacity));
-        obj.insert("solidFallback".into(), json!(self.solid_fallback));
+        obj.insert("widgetMaterial".into(), json!(self.material.name()));
+        obj.insert("solidFallback".into(), json!(self.material == WidgetMaterial::Solid));
         obj.insert("windowLayer".into(), json!(self.window_layer));
         obj.insert("widgetPinned".into(), json!(self.is_pinned()));
         obj.insert("miniPill".into(), json!(self.mini_pill));
@@ -554,7 +589,7 @@ pub fn apply_window_layer(w: &WebviewWindow, layer: &str) {
 }
 
 #[cfg(target_os = "windows")]
-fn apply_windows_backdrop(w: &WebviewWindow, solid_fallback: bool) {
+fn apply_windows_backdrop(w: &WebviewWindow, glass: bool) {
     use std::ffi::c_void;
 
     let Ok(hwnd) = w.hwnd() else {
@@ -639,7 +674,7 @@ fn apply_windows_backdrop(w: &WebviewWindow, solid_fallback: bool) {
         // - `ACCENT_ENABLE_ACRYLICBLURBEHIND` with `AccentFlags = 0` and minimal 1/255 alpha
         //   (`0x01000000`, ABGR) renders true neutral real-time Gaussian blur that stays 100%
         //   translucent whether focused or unfocused, with ~6ms drag latency and zero corner bleed.
-        let mut policy = if solid_fallback {
+        let mut policy = if !glass {
             AccentPolicy {
                 accent_state: ACCENT_DISABLED,
                 accent_flags: 0,
@@ -663,15 +698,17 @@ fn apply_windows_backdrop(w: &WebviewWindow, solid_fallback: bool) {
     }
 }
 
-pub fn apply_glass_material(w: &WebviewWindow, solid_fallback: bool) {
+pub fn apply_material(w: &WebviewWindow, material: WidgetMaterial) {
+    // Ink needs actual desktop pixels behind the text, without full-window acrylic.
+    let glass = material == WidgetMaterial::Glass;
     #[cfg(target_os = "windows")]
     {
-        apply_windows_backdrop(w, solid_fallback);
+        apply_windows_backdrop(w, glass);
     }
 
     #[cfg(target_os = "macos")]
     {
-        if solid_fallback {
+        if !glass {
             let _ = w.set_effects(None);
             return;
         }
@@ -687,7 +724,7 @@ pub fn apply_glass_material(w: &WebviewWindow, solid_fallback: bool) {
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let _ = solid_fallback;
+        let _ = glass;
         let _ = w.set_effects(None);
     }
 }
@@ -697,7 +734,7 @@ pub fn apply_widget_window(
     prefs: &mut DesktopPrefs,
     dock_corner: Option<&str>,
     apply_initial_chrome: bool,
-    apply_material: bool,
+    update_material: bool,
 ) {
     let _guard = BoundsApplyGuard::enter();
     let scale = w.scale_factor().unwrap_or(1.0);
@@ -771,8 +808,8 @@ pub fn apply_widget_window(
     }
     let _ = w.set_position(PhysicalPosition::new(target.x, target.y));
     let _ = w.set_ignore_cursor_events(prefs.click_through);
-    if apply_material {
-        apply_glass_material(w, prefs.solid_fallback);
+    if update_material {
+        apply_material(w, prefs.material);
     }
     apply_window_layer(w, &prefs.window_layer);
 
@@ -893,7 +930,7 @@ mod tests {
         let parsed = DesktopPrefs::from_settings(&legacy_v1);
         assert_eq!(parsed.ink, "light");
         assert_eq!(parsed.glass_opacity, 18);
-        assert!(!parsed.solid_fallback);
+        assert_eq!(parsed.material, WidgetMaterial::Glass);
         assert_eq!(parsed.window_layer, "top");
         assert!(parsed.is_pinned());
         assert!(!parsed.mini_pill);
@@ -904,12 +941,12 @@ mod tests {
         assert_eq!(DesktopPrefs::from_settings(&legacy_unpinned).window_layer, "normal");
 
         let legacy_solid = json!({"material": "solid"});
-        assert!(DesktopPrefs::from_settings(&legacy_solid).solid_fallback);
+        assert_eq!(DesktopPrefs::from_settings(&legacy_solid).material, WidgetMaterial::Solid);
 
         let mut updated = parsed;
         updated.ink = "dark".into();
         updated.glass_opacity = clamp_glass_opacity(32);
-        updated.solid_fallback = true;
+        updated.material = WidgetMaterial::Solid;
         updated.window_layer = "bottom".into();
         updated.mini_pill = true;
         updated.privacy_blur = true;
@@ -924,7 +961,7 @@ mod tests {
         let reparsed = DesktopPrefs::from_settings(&merged);
         assert_eq!(reparsed.ink, "dark");
         assert_eq!(reparsed.glass_opacity, 32);
-        assert!(reparsed.solid_fallback);
+        assert_eq!(reparsed.material, WidgetMaterial::Solid);
         assert_eq!(reparsed.window_layer, "bottom");
         assert!(!reparsed.is_pinned());
         assert!(reparsed.mini_pill);
@@ -932,6 +969,27 @@ mod tests {
         // Click-through never persists across cold restarts for user safety.
         assert!(!reparsed.click_through);
         assert_eq!(reparsed.widget_bounds, updated.widget_bounds);
+    }
+
+    #[test]
+    fn widget_material_migrates_and_round_trips_across_surfaces() {
+        for (input, expected) in [
+            (json!({}), WidgetMaterial::Glass),
+            (json!({"solidFallback": true}), WidgetMaterial::Solid),
+            (json!({"material": "solid", "solidFallback": false}), WidgetMaterial::Glass),
+            (json!({"widgetMaterial": "unknown"}), WidgetMaterial::Glass),
+            (json!({"widgetMaterial": "ink", "ink": "dark"}), WidgetMaterial::Ink),
+        ] {
+            let prefs = DesktopPrefs::from_settings(&input);
+            let saved = prefs.merge_into_settings("root", "shortcut");
+            let reloaded = DesktopPrefs::from_settings(&saved);
+            assert_eq!(reloaded.material, expected);
+            assert_eq!(saved["solidFallback"], expected == WidgetMaterial::Solid);
+            assert_eq!(reloaded.ink, prefs.ink);
+            for surface in ["widget", "settings"] {
+                assert_eq!(reloaded.state_json(surface)["material"], expected.name());
+            }
+        }
     }
 
     #[test]

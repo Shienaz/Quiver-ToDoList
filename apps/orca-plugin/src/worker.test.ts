@@ -139,6 +139,75 @@ test("round trips a local shard, batches readAll and caches root/context/memory"
   }
 });
 
+test("workspace switches discard late context reads and coalesce the latest requests", async () => {
+  const root = await mkdtemp(join(tmpdir(), "quiver-switch-"));
+  const context = (workspaceId: string) => ({
+    workspaceId,
+    branch: "main",
+    displayName: workspaceId,
+    terminals: [],
+  });
+  let start!: () => void;
+  let finish!: () => void;
+  const started = new Promise<void>((resolve) => { start = resolve; });
+  const pending = new Promise<void>((resolve) => { finish = resolve; });
+  const host = mockHost({
+    storage: { root },
+    results: {
+      "workspace.list": { workspaces: [], truncated: false },
+      "project.list": { projects: [], truncated: false },
+      "workspace.readContext": context("A"),
+    },
+  });
+  let reads = 0;
+  const worker = await mountWorker({
+    deactivate: main.deactivate,
+    default(orca) {
+      const delayed: typeof orca.host = {
+        ...orca.host,
+        async call(method, ...args) {
+          const value = await orca.host.call(method, ...args);
+          if (method === "workspace.readContext" && ++reads === 1) {
+            start();
+            await pending;
+          }
+          return value;
+        },
+      };
+      return main.default({ ...orca, host: delayed });
+    },
+  }, { host });
+  const read = async () =>
+    (await worker.request("quiver.rpc", { op: "context" }) as { active: string }).active;
+  const switchTo = async (id: string | null) => {
+    host.respond("workspace.readContext", id ? context(id) : null);
+    await worker.emit("workspace.changed", { context: id ? context(id) : null });
+  };
+  try {
+    const old = read();
+    await Promise.race([
+      started,
+      old.then(() => { throw Error("first read did not block"); }),
+    ]);
+    await switchTo("B");
+    await switchTo("C");
+    const latest = Promise.all([read(), read()]);
+    finish();
+    assert.deepEqual(await latest, ["C", "C"]);
+    assert.equal(await old, "C");
+    assert.equal(await read(), "C");
+    assert.equal(reads, 2);
+    await switchTo(null);
+    assert.equal(await read(), "");
+    await switchTo("B");
+    assert.equal(await read(), "B");
+  } finally {
+    finish();
+    await worker.deactivate();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("0.2.2: worker checks local resources, updates status bar with active next step, and handles commands", async () => {
   const root = await mkdtemp(join(tmpdir(), "quiver-022-"));
   const repoDir = join(root, "sample-repo");

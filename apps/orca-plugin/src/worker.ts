@@ -165,6 +165,7 @@ export default function activate(orca: OrcaWorkerApi) {
   let snapshotDirty = true;
   let disposed = false;
   let cachedContext: { data: HostContextPayload; at: number } | undefined;
+  let contextEpoch = 0;
   let contextInFlight: Promise<HostContextPayload> | undefined;
   let commandSeq = 0;
   let pendingCommand: { id: number; action: string; at: number } | undefined;
@@ -244,7 +245,9 @@ export default function activate(orca: OrcaWorkerApi) {
   }
 
   const invalidateContext = () => {
+    contextEpoch++;
     cachedContext = undefined;
+    contextInFlight = undefined;
   };
 
   const invalidateSnapshot = () => {
@@ -332,7 +335,6 @@ export default function activate(orca: OrcaWorkerApi) {
     ]);
     const projectMap = new Map(projects.map((p) => [p.id, p.name]));
     const active = current?.workspaceId ?? "";
-    lastWorkspace = active || undefined;
     return {
       spaces: workspaces.map((w) => ({
         id: w.id,
@@ -347,29 +349,39 @@ export default function activate(orca: OrcaWorkerApi) {
   };
 
   const getContext = async (): Promise<HostContextPayload> => {
+    if (disposed) throw Error("Quiver worker stopped");
     if (cachedContext && Date.now() - cachedContext.at < CONTEXT_TTL_MS) {
       return cachedContext.data;
     }
     if (contextInFlight) return contextInFlight;
+    // Each workspace change starts a new generation. Late readers join the
+    // current generation instead of returning stale data to the panel.
+    const epoch = contextEpoch;
     contextInFlight = (async () => {
+      let data: HostContextPayload;
       try {
-        const data = await fetchContextOnce();
-        cachedContext = { data, at: Date.now() };
-        return data;
+        data = await fetchContextOnce();
       } catch (e) {
+        if (epoch !== contextEpoch) return getContext();
         const err = e as { code?: string; retryAfterMs?: number };
-        if (err?.code === "rate_limited") {
-          if (cachedContext) return cachedContext.data;
-          const wait = Math.min(Math.max(err.retryAfterMs ?? 500, 150), 2000);
-          await new Promise((r) => setTimeout(r, wait));
-          const data = await fetchContextOnce();
-          cachedContext = { data, at: Date.now() };
-          return data;
+        if (err?.code !== "rate_limited") throw e;
+        if (cachedContext) return cachedContext.data;
+        const wait = Math.min(Math.max(err.retryAfterMs ?? 500, 150), 2000);
+        await new Promise((r) => setTimeout(r, wait));
+        if (epoch !== contextEpoch || disposed) return getContext();
+        try {
+          data = await fetchContextOnce();
+        } catch (retryError) {
+          if (epoch !== contextEpoch) return getContext();
+          throw retryError;
         }
-        throw e;
       }
+      if (epoch !== contextEpoch || disposed) return getContext();
+      lastWorkspace = data.active;
+      cachedContext = { data, at: Date.now() };
+      return data;
     })().finally(() => {
-      contextInFlight = undefined;
+      if (epoch === contextEpoch) contextInFlight = undefined;
     });
     return contextInFlight;
   };
@@ -406,7 +418,8 @@ export default function activate(orca: OrcaWorkerApi) {
 
   const subscriptions = [
     orca.events.on("workspace.changed", ({ context }) => {
-      const nextId = context?.workspaceId || undefined;
+      // Empty focus is a real transition, distinct from not yet initialized.
+      const nextId = context?.workspaceId ?? "";
       if (lastWorkspace !== nextId) {
         lastWorkspace = nextId;
         invalidateContext();
@@ -417,7 +430,8 @@ export default function activate(orca: OrcaWorkerApi) {
       invalidateContext();
       scheduleChanged(false);
     }),
-    orca.events.on("workspace.removed", () => {
+    orca.events.on("workspace.removed", ({ workspaceId }) => {
+      if (workspaceId === lastWorkspace) lastWorkspace = "";
       invalidateContext();
       scheduleChanged(false);
     }),
@@ -541,12 +555,15 @@ export default function activate(orca: OrcaWorkerApi) {
         return data;
       }
       if (op === "open") {
-        invalidateContext();
-        lastWorkspace = path || undefined;
+        const epoch = contextEpoch;
         const res = await orca.host.call("workspace.open", {
           workspaceId: path,
         });
-        scheduleStatusBar();
+        if (epoch === contextEpoch) {
+          invalidateContext();
+          lastWorkspace = path;
+          scheduleChanged(false);
+        }
         return res;
       }
       if (op === "checkResources") {

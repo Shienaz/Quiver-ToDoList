@@ -58,7 +58,8 @@ try {
   // Shared mock store & Desktop state for Widget + Settings full-flow E2E
   const fs = new MemoryStorageAdapter();
   const store = new Store(fs, "desktop");
-  const today = new Date().toLocaleDateString("sv-SE");
+  const fixtureTime = new Date(2026, 11, 27, 9, 41);
+  const today = fixtureTime.toLocaleDateString("sv-SE");
 
   const srcCfg = obsidianSource("研究笔记", "E:\\Vault\\Research", {
     excludeDirs: ["Private"],
@@ -83,7 +84,7 @@ try {
     estimatedMinutes: 30,
     energyLevel: "medium",
     cooldownFriendly: true,
-    remindAt: new Date(Date.now() + 3600_000).toISOString(),
+    remindAt: new Date(fixtureTime.getTime() + 3600_000).toISOString(),
     links: [
       toObsidianNoteLink(srcCfg, {
         sourceId: srcCfg.id,
@@ -138,7 +139,7 @@ try {
     privacyBlur: false,
     ink: "light",
     glassOpacity: 18,
-    solidFallback: false,
+    material: "glass",
   };
   const trayUpdates = [];
   const notifications = [];
@@ -150,6 +151,7 @@ try {
   let resetCalls = 0;
   let hideCalls = 0;
   let focusWidgetCalls = 0;
+  let failNextCapture = false;
 
   function stateFor(surface) {
     return {
@@ -196,8 +198,8 @@ try {
           sharedPrefs.glassOpacity = Number(path);
           return stateFor(surface);
         }
-        if (op === "setSolidFallback") {
-          sharedPrefs.solidFallback = path === "true";
+        if (op === "setMaterial") {
+          sharedPrefs.material = path;
           return stateFor(surface);
         }
         if (op === "setClickThrough") {
@@ -298,15 +300,24 @@ try {
           return { ok: true, via: "obsidian" };
         }
         if (op === "readAll") return fs.readAll();
+        if (failNextCapture && op === "conditionalWrite" && expect?.mode === "create") {
+          failNextCapture = false;
+          throw Error("simulated write failure");
+        }
         return fs[op](path, value, expect);
       },
     );
 
     await page.addInitScript(() => {
       window.__listeners = {};
+      window.__taskReads = 0;
       window.__TAURI__ = {
         core: {
-          invoke: (cmd, args) => window.rpc({ cmd, ...(args || {}) }),
+          invoke: async (cmd, args) => {
+            const result = await window.rpc({ cmd, ...(args || {}) });
+            if (args?.op === "readAll") window.__taskReads++;
+            return result;
+          },
         },
         event: {
           listen: async (k, f) => {
@@ -359,7 +370,7 @@ try {
     });
     page.on("pageerror", (e) => errors.push(e.message));
     page.setDefaultTimeout(5000);
-    await page.clock.install({ time: new Date("2026-12-26T09:00:00.000Z") });
+    await page.clock.install({ time: fixtureTime });
     await installDesktopMocks(page, "widget");
 
     await page.goto(
@@ -374,7 +385,7 @@ try {
       return {
         surface: document.documentElement.dataset.surface,
         ink: document.documentElement.dataset.ink,
-        solid: document.documentElement.dataset.solid,
+        material: document.documentElement.dataset.material,
         veil: getComputedStyle(document.documentElement)
           .getPropertyValue("--lg-veil")
           .trim(),
@@ -385,7 +396,7 @@ try {
     });
     assert.equal(optics.surface, "widget");
     assert.equal(optics.ink, "light");
-    assert.equal(optics.solid, "false");
+    assert.equal(optics.material, "glass");
     assert.equal(optics.veil, "0.18");
     assert.match(optics.bg, /linear-gradient/);
     assert.match(optics.before, /radial-gradient/);
@@ -403,7 +414,7 @@ try {
           privacyBlur: false,
           ink: "dark",
           glassOpacity: 40,
-          solidFallback: true,
+          material: "solid",
         },
       });
     });
@@ -412,8 +423,8 @@ try {
       "light",
     );
     assert.equal(
-      await page.evaluate(() => document.documentElement.dataset.solid),
-      "false",
+      await page.evaluate(() => document.documentElement.dataset.material),
+      "glass",
     );
 
     // Multi-wallpaper visual captures (Dark, Colorful, Bright White + Ink Inversion, Solid Fallback)
@@ -473,13 +484,13 @@ try {
           privacyBlur: false,
           ink: "light",
           glassOpacity: 18,
-          solidFallback: true,
+          material: "solid",
         },
       });
     });
     assert.equal(
-      await page.evaluate(() => document.documentElement.dataset.solid),
-      "true",
+      await page.evaluate(() => document.documentElement.dataset.material),
+      "solid",
     );
     await shoot(page, "04-solid-fallback.png");
     await page.evaluate(() => {
@@ -493,7 +504,7 @@ try {
           privacyBlur: false,
           ink: "light",
           glassOpacity: 18,
-          solidFallback: false,
+          material: "glass",
         },
       });
     });
@@ -548,6 +559,15 @@ try {
     );
 
     // Test 3-way conflict merge overlay inside Task Editor Subpage!
+    const titleField = page.locator('.lg-subpage input[aria-label="标题"]');
+    const draft = "核对检索实验表格（桌面更新）";
+    await titleField.fill(draft);
+    await page.evaluate(() => {
+      for (const patch of [{ material: "ink" }, { miniPill: true }, { miniPill: false }, { material: "glass" }]) {
+        window.__listeners["desktop-state"]({ payload: { surface: "widget", ...patch } });
+      }
+    });
+    assert.equal(await titleField.inputValue(), draft);
     const remoteClient = new Store(fs, "orca");
     const remoteCurrent = (await remoteClient.load()).items.find(
       (i) => i.id === task1.id,
@@ -556,7 +576,13 @@ try {
       ...remoteCurrent,
       notes: "Orca 并发补充了备注",
     });
-    await page.fill('.lg-subpage input[aria-label="标题"]', "核对检索实验表格（桌面更新）");
+    const prevReads = await page.evaluate(() => {
+      window.__listeners.changed({});
+      return window.__taskReads;
+    });
+    await page.clock.runFor(300);
+    await page.waitForFunction((count) => window.__taskReads > count, prevReads);
+    assert.equal(await titleField.inputValue(), draft);
     await page.getByRole("button", { name: "保存", exact: true }).click();
     await page.waitForSelector(".lg-modal:has-text('检测到双端版本冲突')");
     await page
@@ -596,8 +622,13 @@ try {
     // Quick-capture inside Today view
     await dock.getByRole("button", { name: "今日", exact: true }).click();
     await page.fill("#widget-quick-input", "苹果液态玻璃速记");
+    failNextCapture = true;
+    await page.press("#widget-quick-input", "Enter");
+    await page.waitForSelector(".lg-toast:has-text('添加失败')");
+    assert.equal(await page.inputValue("#widget-quick-input"), "苹果液态玻璃速记");
     await page.press("#widget-quick-input", "Enter");
     await page.waitForSelector(".lg-row-title:has-text('苹果液态玻璃速记')");
+    assert.equal(await page.inputValue("#widget-quick-input"), "");
 
     // Embedded Pomodoro Studio -> Mini Floating Pill -> Complete 15m sprint -> actualMinutes persisted!
     await dock.getByRole("button", { name: "番茄", exact: true }).click();
@@ -620,7 +651,7 @@ try {
 
     // Expand back from Mini Pill
     await page.setViewportSize({ width: 360, height: 580 });
-    await page.getByRole("button", { name: "展开液态玻璃挂件 (M)" }).click();
+    await page.getByRole("button", { name: "展开桌面挂件 (M)" }).click();
     assert.equal(sharedPrefs.miniPill, false);
 
     // Fast-forward 15 minutes -> Pomodoro completes, records actualMinutes & private notification!
@@ -661,15 +692,75 @@ try {
     assert.equal(await page.locator("#add-task").count(), 0);
 
     // Tab 1: Appearance & Docking controls
-    await page.locator('input[aria-label="玻璃通透度"]').fill("26");
-    await page.locator('input[aria-label="玻璃通透度"]').dispatchEvent("change");
+    await page.locator('input[aria-label="玻璃雾度"]').fill("26");
+    await page.locator('input[aria-label="玻璃雾度"]').dispatchEvent("change");
     assert.equal(sharedPrefs.glassOpacity, 26);
     await page.getByRole("button", { name: "深色墨字（亮/白壁纸）", exact: true }).click();
     assert.equal(sharedPrefs.ink, "dark");
-    await page.getByRole("button", { name: "高对比纯色兜底", exact: true }).click();
-    assert.equal(sharedPrefs.solidFallback, true);
-    await page.getByRole("button", { name: "液态玻璃（默认）", exact: true }).click();
-    assert.equal(sharedPrefs.solidFallback, false);
+    await page.getByRole("button", { name: "浮墨", exact: true }).click();
+    assert.equal(sharedPrefs.material, "ink");
+    await page.waitForSelector('[data-material="ink"][aria-pressed="true"]');
+    assert.equal(await page.inputValue('input[aria-label="浮墨衬底浓度"]'), "26");
+    await shoot(page, "11-ink-settings.png");
+
+    await store.create({
+      ...capture("待整理 " + "LongUnbrokenTaskTitle".repeat(4), research.id),
+      dueAt: today,
+      shortCode: "PAPER-9",
+    });
+    // Simulate a cold widget startup with the saved setting. Keep the real
+    // task operations and native bridge mocked, including cross-window events.
+    const widget = await browser.newPage({ viewport: { width: 392, height: 620 }, reducedMotion: "reduce" });
+    widget.on("pageerror", (e) => errors.push(e.message));
+    widget.setDefaultTimeout(5000);
+    await widget.clock.install({ time: fixtureTime });
+    await installDesktopMocks(widget, "widget");
+    await widget.goto(pathToFileURL(resolve("apps/desktop/dist/index.html")).href);
+    await widget.waitForSelector('html[data-material="ink"] .lg-row-title');
+    const setWidget = (patch) => widget.evaluate((payload) => {
+      window.__listeners["desktop-state"]({ payload: { surface: "widget", ...payload } });
+    }, patch);
+    for (const ink of ["light", "dark"]) {
+      await setWidget({ ink });
+      assert.equal(await widget.locator(".lg-shell").evaluate((s) => getComputedStyle(s).backdropFilter), "none");
+      for (const [width, height] of [[300,360], [320,480], [348,620], [360,580], [392,620], [420,700]]) {
+        await checkOverflow(widget, "ink " + ink, [[width, height]],
+          ".lg-shell,.lg-topbar,.lg-tool-pills,.lg-capture,.lg-dock,.lg-row,.lg-row-body");
+        assert.ok(await widget.evaluate(() => {
+          const rect = (s) => document.querySelector(s).getBoundingClientRect();
+          return rect(".lg-date").right <= rect(".lg-bar-actions").left &&
+            rect(".lg-dock").bottom <= innerHeight && rect(".lg-body").height >= 56;
+        }), "ink layout " + width);
+        if ([300, 392].includes(width)) await shoot(widget, `ink-${ink}-${width}.png`, ink === "light"
+          ? "linear-gradient(135deg, #495669, #222e3b 55%, #0f1e24)"
+          : "linear-gradient(135deg, #f6faf9, #d5e3e1 60%, #9fb6c3)");
+      }
+    }
+    const dot = widget.locator(".ink-sun");
+    const cx = Number(await dot.getAttribute("cx"));
+    await widget.clock.fastForward(60_000);
+    assert.ok(Number(await dot.getAttribute("cx")) > cx);
+    await widget.setViewportSize({ width: 392, height: 620 });
+    await widget.getByRole("button", { name: "周历", exact: true }).click();
+    await widget.waitForSelector(".lg-cal-wrap .dates button");
+    await shoot(widget, "ink-calendar.png", "#dae5f0");
+    await widget.getByRole("button", { name: "周历", exact: true }).click();
+    await widget.clock.fastForward(15 * 3600_000);
+    assert.match(await widget.innerText(".lg-date"), /12月28日/);
+    assert.match(await widget.innerText(".lg-body"), /逾期1天/);
+    assert.ok(Number(await dot.getAttribute("cx")) < cx);
+    await setWidget({ privacyBlur: true });
+    assert.match(await widget.locator(".lg-row-title").first().evaluate((n) => getComputedStyle(n).filter), /blur/);
+    await setWidget({ privacyBlur: false, miniPill: true });
+    await checkOverflow(widget, "ink pill", [[328, 58]], ".lg-shell, .lg-pill-bar");
+    await shoot(widget, "ink-pill.png", "#dae5f0");
+    await setWidget({ miniPill: false, material: "glass" });
+    assert.equal(await widget.locator(".ink-horizon").count(), 0);
+    await widget.close();
+    await page.getByRole("button", { name: "高对比纯色", exact: true }).click();
+    assert.equal(sharedPrefs.material, "solid");
+    await page.getByRole("button", { name: "液态玻璃", exact: true }).click();
+    assert.equal(sharedPrefs.material, "glass");
     await page.getByRole("button", { name: "始终置于最底端", exact: true }).click();
     assert.equal(sharedPrefs.windowLayer, "bottom");
     assert.equal(sharedPrefs.pinned, false);
@@ -740,7 +831,7 @@ try {
 
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: Orca isolation, Apple Liquid Glass Widget (Unified Transparent + Ink Inversion + Solid Fallback + Calendar + Focus + Search + In-Place Task Editor + 3-Way Conflict Merge + Project Resume + Git Branch Drift + Obsidian Jump + Pomodoro + Mini Pill) & Native Settings Utility Window",
+    "PASS: Orca isolation, glass/ink/solid widget, ink layouts, calendar, focus, search, draft retention, conflict merge, project resume, Git drift, Obsidian, quick capture, Pomodoro, mini pill & settings",
   );
 } finally {
   await browser.close();

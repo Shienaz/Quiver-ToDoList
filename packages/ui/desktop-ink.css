@@ -1,0 +1,215 @@
+/* 浮墨 — wallpaper stays sharp. Only the veil fades at the edges, never
+   the controls or their focus rings. Use the same ink and opacity preferences. */
+:root[data-surface="widget"][data-material="ink"] {
+  --paper: 14 21 27;
+  --pen: 249 251 250;
+  --lg-shadow-text: 0 1px 2px #060b12cc, 0 0 6px #060b1280;
+  --lg-ink: rgb(var(--pen));
+  --lg-muted: rgb(var(--pen) / 0.92);
+  --lg-subtle: rgb(var(--pen) / 0.74);
+  --lg-lens-bg: rgb(var(--pen) / 0.09);
+  --lg-lens-hover: rgb(var(--pen) / 0.16);
+  --lg-lens-active: rgb(var(--pen) / 0.2);
+  --lg-lens-border: rgb(var(--pen) / 0.17);
+  --lg-input-bg: rgb(var(--paper) / 0.45);
+  --lg-pill-bg: rgb(var(--paper) / 0.36);
+  --lg-rim-inner: transparent;
+  --lg-rim-top: transparent;
+}
+
+:root[data-surface="widget"][data-material="ink"][data-ink="dark"] {
+  --paper: 251 251 247;
+  --pen: 21 32 36;
+  --lg-shadow-text: 0 1px 2px #ffffffd9, 0 0 6px #ffffff80;
+}
+
+[data-material="ink"] .lg-shell {
+  background: none;
+  border: none;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  padding-inline: clamp(12px, 5vw, 24px);
+}
+
+[data-material="ink"] .lg-shell::before {
+  background: rgb(var(--paper) / var(--lg-veil));
+  mask-image: linear-gradient(90deg, transparent, #000b 5%, black 18%, black 82%, #000b 95%, transparent),
+    linear-gradient(transparent, #000b 4%, black 14%, black 86%, #000b 96%, transparent);
+  mask-composite: intersect;
+}
+
+[data-material="ink"] .lg-shell:is(:hover, :focus-within)::before {
+  background: rgb(var(--paper) / min(0.8, var(--lg-veil) + 0.24));
+}
+
+[data-material="ink"] .lg-shell::after {
+  display: none;
+}
+
+/* Keep dense forms legible even when the list is set to a faint veil. */
+[data-material="ink"] .lg-shell:has(.lg-subpage, .lg-drawer, .lg-pomo)::before {
+  background: rgb(var(--paper) / 0.8);
+  mask-image: none;
+}
+
+[data-material="ink"] .lg-topbar {
+  border-bottom: none;
+  padding-bottom: 2px;
+}
+
+[data-material="ink"] .lg-clock-wrap {
+  display: grid;
+  gap: 3px;
+}
+
+[data-material="ink"] .lg-clock {
+  font: 300 clamp(35px, 11.6vw, 52px)/1 "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.045em;
+}
+
+.ink-horizon {
+  display: grid;
+  justify-items: end;
+}
+
+.ink-horizon > svg {
+  width: 100%;
+  height: clamp(32px, 10vw, 42px);
+  fill: currentColor;
+  stroke: none;
+}
+
+.ink-horizon .lg-icon-btn.on {
+  background: transparent;
+  box-shadow: none;
+}
+
+.ink-horizon .lg-pin.on svg {
+  fill: currentColor;
+}
+
+[data-material="ink"] .lg-context-strip {
+  gap: 12px;
+  border-block: 1px solid var(--lg-lens-border);
+  padding-block: 5px;
+}
+
+[data-material="ink"] .lg-ddl-btn {
+  display: block;
+}
+
+[data-material="ink"] .lg-tool-pills {
+  justify-content: space-between;
+  gap: 2px;
+  padding-block: 5px;
+  border-bottom: 1px solid var(--lg-lens-border);
+}
+
+[data-material="ink"] :is(.lg-focus-badge, .lg-chip, .lg-mini-chip) {
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+  padding-inline: 4px;
+  border-radius: 6px;
+  min-height: 24px;
+}
+
+[data-material="ink"] :is(.lg-focus-badge, .lg-chip, .lg-mini-chip):hover {
+  background: var(--lg-lens-hover);
+}
+
+[data-material="ink"] .lg-chip[aria-pressed="true"] {
+  color: var(--lg-ink);
+  background: var(--lg-lens-active);
+}
+
+[data-material="ink"] .lg-sec-head {
+  padding: 6px 0 5px;
+  flex: none;
+}
+
+[data-material="ink"] .lg-sec-head small {
+  font-size: 0.96rem;
+  font-weight: 600;
+}
+
+[data-material="ink"] .lg-focus-badge svg {
+  width: 14px;
+  height: 14px;
+}
+
+[data-material="ink"] .lg-focus-badge {
+  font-size: 0.82rem;
+}
+
+[data-material="ink"] :is(.lg-row, .lg-proj-row) {
+  padding-inline: 1px;
+  border: 0;
+  border-radius: 6px;
+}
+
+[data-material="ink"] .lg-row-title {
+  font-size: 1.04rem;
+}
+
+[data-material="ink"] .lg-row-meta {
+  column-gap: 9px;
+  row-gap: 0;
+}
+
+[data-material="ink"] .lg-row-meta .lg-mini-chip {
+  padding-inline: 0;
+  text-decoration: underline;
+  text-decoration-color: rgb(var(--pen) / 0.38);
+  text-underline-offset: 3px;
+}
+
+[data-material="ink"] .lg-capture {
+  border: none;
+  background: rgb(var(--paper) / 0.27);
+  box-shadow: none;
+  border-radius: 10px;
+}
+
+[data-material="ink"] .lg-capture:focus-within {
+  background: rgb(var(--paper) / 0.84);
+}
+
+[data-material="ink"] .lg-dock,
+[data-material="ink"] .lg-dock button[aria-pressed="true"] {
+  background: none;
+  box-shadow: none;
+  border: 0;
+  padding: 0;
+}
+
+[data-material="ink"] .lg-dock button[aria-pressed="true"] {
+  text-decoration: underline;
+  text-underline-offset: 6px;
+  text-decoration-thickness: 2px;
+}
+
+[data-material="ink"] .lg-pill-bar {
+  padding-inline: 4px;
+}
+
+@media (max-width: 359px) {
+  .ink-horizon .lg-icon-btn {
+    width: 25px;
+  }
+  [data-material="ink"] .lg-chip {
+    gap: 3px;
+    padding-inline: 2px;
+  }
+}
+
+@media (max-height: 480px) {
+  .ink-horizon > svg {
+    display: none;
+  }
+  [data-material="ink"] .lg-clock {
+    font-size: 1.55rem;
+  }
+}

@@ -13,6 +13,7 @@ import {
   toObsidianNoteLink,
   type Data,
   type DesktopDockCorner,
+  type DesktopMaterial,
   type DesktopSettingsSection,
   type DesktopWindowLayer,
   type DesktopWindowState,
@@ -48,7 +49,7 @@ export function mountDesktopSettings(
     privacyBlur: false,
     ink: "light",
     glassOpacity: 18,
-    solidFallback: false,
+    material: "glass",
   };
 
   let editingSource: ObsidianSourceConfig | "new" | null = null;
@@ -73,13 +74,33 @@ export function mountDesktopSettings(
   function applyState(next: Partial<DesktopWindowState> | null | undefined) {
     if (!next || typeof next !== "object") return;
     if (next.surface && next.surface !== "settings") return;
+    const previous = winState;
     winState = {
       ...winState,
       ...next,
       surface: "settings",
       widgetMode: false,
     };
-    if (section === "appearance") render();
+    if (section !== "appearance") return;
+    // Opacity updates echo back through both IPC and events. Keep the slider
+    // mounted during a drag, and don't reset the scroll position on each tick.
+    if ((Object.keys(winState) as (keyof DesktopWindowState)[]).every(
+      (k) => k === "glassOpacity" || winState[k] === previous[k],
+    )) {
+      const range = shell.querySelector<HTMLInputElement>('input[type="range"]');
+      const value = shell.querySelector(".cfg-range-head strong");
+      if (range && value && !range.disabled && !range.matches(":active") && opacityTimer === undefined) {
+        range.value = String(winState.glassOpacity);
+        value.textContent = range.value + "%";
+      }
+      return;
+    }
+    const scroll = shell.querySelector(".cfg-body")?.scrollTop ?? 0;
+    const selected = document.activeElement?.closest("[data-material]");
+    render();
+    const body = shell.querySelector(".cfg-body");
+    if (body) body.scrollTop = scroll;
+    if (selected) shell.querySelector<HTMLButtonElement>('[data-material][aria-pressed="true"]')?.focus({ preventScroll: true });
   }
 
   function domains() {
@@ -109,19 +130,50 @@ export function mountDesktopSettings(
   // ---- Section 1: Appearance & Docking ----
   function renderAppearance(body: HTMLElement) {
     const glassGroup = el("section", "", "cfg-group");
-    glassGroup.append(el("h3", "苹果液态玻璃外观"));
+    glassGroup.append(el("h3", "挂件外观"));
+    const materialRow = el("div", "", "cfg-materials");
+    materialRow.setAttribute("role", "group");
+    materialRow.setAttribute("aria-label", "挂件外观");
+    const materials: [DesktopMaterial, string, string][] = [
+      ["glass", "液态玻璃", "默认外观。保留玻璃高光和背景模糊，适合纹理丰富的壁纸。"],
+      ["ink", "浮墨", "保留壁纸纹理，移除玻璃边框。山间圆点随一天的时间从左向右移动。"],
+      ["solid", "高对比纯色", "使用不透明底色，让文字在复杂背景上也清晰可读。"],
+    ];
+    const description = el("small");
+    for (const [id, label, hint] of materials) {
+      const choice = btn(label, async () => {
+        if (winState.material === id) return;
+        try {
+          applyState(await desktop.setMaterial(id));
+        } catch (e) {
+          notify("切换外观失败 · " + String(e));
+        }
+      });
+      choice.dataset.material = id;
+      choice.setAttribute("aria-pressed", String(winState.material === id));
+      choice.title = hint;
+      const sample = el("span", "", "cfg-sample");
+      sample.setAttribute("aria-hidden", "true");
+      sample.append(el("span", "09:41"));
+      choice.prepend(sample);
+      materialRow.append(choice);
+      if (winState.material === id) description.textContent = hint;
+    }
+    glassGroup.append(materialRow, description);
 
-    // Opacity Slider (live 60ms throttled sync to desktop widget!)
+    // Both translucent styles share the saved veil level.
+    const solid = winState.material === "solid";
+    const opacityLabel = winState.material === "ink" ? "浮墨衬底浓度" : "玻璃雾度";
     const rangeHead = el("div", "", "cfg-range-head");
-    const opVal = el("strong", winState.solidFallback ? "纯色模式" : `${winState.glassOpacity}%`);
-    rangeHead.append(el("span", "玻璃雾度 / 通透浓度"), opVal);
+    const opVal = el("strong", `${winState.glassOpacity}%`);
+    rangeHead.append(el("span", opacityLabel), opVal);
     const slider = el("input");
     slider.type = "range";
     slider.min = "8";
     slider.max = "55";
     slider.value = String(winState.glassOpacity);
-    slider.disabled = winState.solidFallback;
-    slider.setAttribute("aria-label", "玻璃通透度");
+    slider.disabled = solid;
+    slider.setAttribute("aria-label", opacityLabel);
     slider.oninput = () => {
       const val = Number(slider.value);
       opVal.textContent = `${val}%`;
@@ -129,7 +181,7 @@ export function mountDesktopSettings(
       opacityTimer = window.setTimeout(() => {
         opacityTimer = undefined;
         void desktop.setGlassOpacity(val).then((st) => {
-          winState = { ...winState, ...st, surface: "settings", widgetMode: false };
+          applyState(st);
         });
       }, 60);
     };
@@ -155,29 +207,8 @@ export function mountDesktopSettings(
     darkInk.setAttribute("aria-pressed", String(winState.ink === "dark"));
     inkRow.append(lightInk, darkInk);
 
-    // High-Contrast Solid Fallback Toggle
-    const solidRow = el("div", "", "cfg-seg");
-    const glassBtn = btn("液态玻璃（默认）", async () => {
-      applyState(await desktop.setSolidFallback(false));
-      notify("已启用苹果液态玻璃");
-    });
-    glassBtn.setAttribute("aria-pressed", String(!winState.solidFallback));
-    const solidBtn = btn("高对比纯色兜底", async () => {
-      applyState(await desktop.setSolidFallback(true));
-      notify("已切换高对比纯色兜底");
-    });
-    solidBtn.setAttribute("aria-pressed", String(winState.solidFallback));
-    solidRow.append(glassBtn, solidBtn);
-
-    glassGroup.append(
-      el("small", "透明中性折射玻璃不分亮暗；数值越低越清透，配合文字反色可适配任意桌面壁纸。"),
-      rangeHead,
-      slider,
-      el("small", "文字对比反色"),
-      inkRow,
-      el("small", "材质模式"),
-      solidRow,
-    );
+    if (!solid) glassGroup.append(rangeHead, slider);
+    glassGroup.append(el("small", "文字颜色"), inkRow);
     body.append(glassGroup);
 
     // Widget Mode & Docking Group

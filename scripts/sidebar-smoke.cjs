@@ -678,7 +678,7 @@ const mockConditionalHelper = () => {
         privacyBlur: false,
         ink: "light",
         glassOpacity: 18,
-        solidFallback: false,
+        material: "glass",
       };
       window.__TAURI__ = {
         event: {

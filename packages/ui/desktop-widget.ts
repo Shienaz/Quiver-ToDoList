@@ -88,6 +88,7 @@ import {
   svgIcon,
 } from "./desktop-shared";
 import "./desktop-glass.css";
+import "./desktop-ink.css";
 
 void _unusedReminderSettings;
 
@@ -102,6 +103,32 @@ type SubpageState =
 
 const RING_RADIUS = 48;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+
+// A local-day indicator, not a sunrise forecast. Its only moving part is the
+// dot, positioned by the same clock as the text. No wallpaper or location API.
+function dayLandscape() {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 196 42");
+  svg.setAttribute("aria-hidden", "true");
+  const ridges = [
+    "M0 36 12 32 16 33 29 26 36 24 49 14 54 18 57 17 69 23 75 22 88 28 101 22 106 24 119 16 125 17 130 14 142 20 152 19 166 29 180 32 196 36Z",
+    "M0 37 13 36 22 32 31 33 44 28 52 29 72 20 79 24 83 23 93 29 104 31 116 26 125 27 134 23 142 24 156 16 163 21 169 22 177 29 196 37Z",
+    "M0 38 19 36 35 37 45 33 61 32 74 28 90 32 102 34 120 32 134 29 144 30 155 26 168 29 178 34 196 38Z",
+  ];
+  for (const [i, d] of ridges.entries()) {
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", d);
+    path.setAttribute("opacity", String([0.17, 0.32, 0.52][i]));
+    svg.append(path);
+  }
+  const sun = document.createElementNS(ns, "circle");
+  sun.classList.add("ink-sun");
+  sun.setAttribute("r", "4.6");
+  svg.append(sun);
+  return svg;
+}
+
 const PRIORITY_LABELS: Record<Task["priority"], string> = {
   urgent: "紧急",
   high: "高",
@@ -148,7 +175,7 @@ export function mountDesktopWidget(host: HostBridge) {
     privacyBlur: false,
     ink: "light",
     glassOpacity: 18,
-    solidFallback: false,
+    material: "glass",
   };
 
   let activeTab: WidgetTab = "today";
@@ -159,7 +186,10 @@ export function mountDesktopWidget(host: HostBridge) {
   let searchQuery = "";
   let projectDomain = "";
   let captureToday = true;
+  let captureDraft = "";
+  let capturing = false;
   let subpage: SubpageState = null;
+  let editor: { route: SubpageState; nodes: HTMLElement[] } | undefined;
   let subpageError = "";
   let pillBusy = false;
 
@@ -229,7 +259,7 @@ export function mountDesktopWidget(host: HostBridge) {
   function applyVisuals() {
     document.documentElement.dataset.surface = "widget";
     document.documentElement.dataset.ink = winState.ink;
-    document.documentElement.dataset.solid = String(winState.solidFallback);
+    document.documentElement.dataset.material = winState.material;
     document.documentElement.style.setProperty(
       "--lg-veil",
       String(Math.max(0.08, Math.min(0.55, winState.glassOpacity / 100))),
@@ -242,13 +272,24 @@ export function mountDesktopWidget(host: HostBridge) {
     if (!next || typeof next !== "object") return;
     // Strict surface isolation: never let settings-window events corrupt widget state.
     if (next.surface && next.surface !== "widget") return;
+    const prev = winState;
     winState = {
       ...winState,
       ...next,
       surface: "widget",
       widgetMode: true,
     };
-    applyVisuals();
+    // Don't replace a scrolled list on every opacity tick or duplicate IPC reply.
+    if (
+      prev.material === winState.material &&
+      prev.ink === winState.ink &&
+      prev.privacyBlur === winState.privacyBlur &&
+      prev.miniPill === winState.miniPill &&
+      prev.windowLayer === winState.windowLayer
+    ) {
+      applyVisuals();
+      return;
+    }
     render();
   }
 
@@ -350,6 +391,12 @@ export function mountDesktopWidget(host: HostBridge) {
         now.getDay()
       ];
       dateEl.textContent = `${now.getMonth() + 1}月${now.getDate()}日 ${wd}`;
+      const sun = clockEl.closest(".lg-topbar")?.querySelector(".ink-sun");
+      if (sun) {
+        const progress = (now.getHours() * 60 + now.getMinutes()) / 1440;
+        sun.setAttribute("cx", String(8 + progress * 180));
+        sun.setAttribute("cy", String(18 - 11 * Math.sin(Math.PI * progress)));
+      }
     }
   }
 
@@ -433,8 +480,10 @@ export function mountDesktopWidget(host: HostBridge) {
       lastFinishedPhase = res.finishedPhase ?? "work";
       lastFinishedMinutes = res.recordedSession?.minutes ?? pomo.workMinutes;
       lastSuggestedPhase = res.nextSuggestedPhase ?? "short_break";
-      activeTab = "pomodoro";
-      subpage = null;
+      if (!editor) {
+        activeTab = "pomodoro";
+        subpage = null;
+      }
       if (pomo.soundEnabled) playGentleChime();
 
       const showTitle = Boolean(data?.meta.preferences.reminders?.showTitle);
@@ -560,20 +609,29 @@ export function mountDesktopWidget(host: HostBridge) {
   }
 
   // ---- Task Operations ----
-  async function createQuickTask(title: string, workspaceId: string | null, dueToday: boolean) {
-    if (!data) return;
+  async function createQuickTask(title: string, workspaceId: string | null, dueToday: boolean, fromInput = false) {
+    if (!data || capturing) return;
     const clean = title.trim();
     if (!clean) return;
     const fresh = capture(clean, workspaceId);
     const shortCode = nextShortCode(data.items, data.workspaces, workspaceId);
-    await store.create({
-      ...fresh,
-      shortCode,
-      dueAt: dueToday ? localDay() : null,
-      lastModifiedBy: "desktop",
-    });
-    await refresh();
-    notify(workspaceId ? "已添加到项目" : dueToday ? "已添加到今日" : "已添加到收集箱");
+    capturing = true;
+    try {
+      await store.create({
+        ...fresh,
+        shortCode,
+        dueAt: dueToday ? localDay() : null,
+        lastModifiedBy: "desktop",
+      });
+      // Clear the source draft before refresh replaces the input node.
+      if (fromInput && captureDraft.trim() === clean) captureDraft = "";
+      await refresh();
+      notify(workspaceId ? "已添加到项目" : dueToday ? "已添加到今日" : "已添加到收集箱");
+    } catch (e) {
+      notify("添加失败 · " + String(e));
+    } finally {
+      capturing = false;
+    }
   }
 
   async function completeOrAdvanceTask(task: Task, result: "done" | "skipped" = "done") {
@@ -1178,7 +1236,7 @@ export function mountDesktopWidget(host: HostBridge) {
       focusTask ? focusTask.title : data ? `待办 ${openTasks().length} 项` : "Quiver",
       "lg-pill-title sensitive-text",
     );
-    center.title = focusTask?.title ?? "Quiver 液态玻璃挂件";
+    center.title = focusTask?.title ?? "Quiver 桌面挂件";
 
     const acts = el("div", "", "lg-bar-actions");
     acts.append(
@@ -1188,7 +1246,7 @@ export function mountDesktopWidget(host: HostBridge) {
         togglePlayPause,
         { active: pomo.status === "running", className: "lg-icon-btn" },
       ),
-      iconBtn("expand", "展开液态玻璃挂件 (M)", () => void setMiniPill(false), {
+      iconBtn("expand", "展开桌面挂件 (M)", () => void setMiniPill(false), {
         className: "lg-icon-btn",
       }),
       iconBtn("hide", "隐藏挂件", () => void desktop.hideWindow(), {
@@ -1827,8 +1885,8 @@ export function mountDesktopWidget(host: HostBridge) {
           }, "lg-btn primary"),
           btn("载入最新版本", async () => {
             closeOverlay();
+            editor = undefined;
             await refresh();
-            render();
           }, "lg-btn"),
         );
       }
@@ -1884,7 +1942,7 @@ export function mountDesktopWidget(host: HostBridge) {
       btn("保存", () => void doSubmit(), "lg-btn primary"),
     );
 
-    shell.replaceChildren(top, page, foot, toastEl, overlayEl);
+    mountEditor(top, page, foot);
   }
 
   // ---- Render: In-Place Project Detail & Resume Last Work Subpage ----
@@ -2038,7 +2096,6 @@ export function mountDesktopWidget(host: HostBridge) {
       e.preventDefault();
       if (!addIn.value.trim()) return;
       await createQuickTask(addIn.value, proj.id, false);
-      addIn.value = "";
     };
     addForm.append(addIn, addSub);
     page.append(addForm);
@@ -2225,16 +2282,38 @@ export function mountDesktopWidget(host: HostBridge) {
       btn("保存", () => void doSave(), "lg-btn primary"),
     );
 
-    shell.replaceChildren(top, page, foot, toastEl, overlayEl);
+    mountEditor(top, page, foot);
+  }
+
+  // Keep dirty controls and their original revision/hash together. A state broadcast
+  // or filesystem refresh must not turn an edited draft into a new, clean form.
+  function mountEditor(top: HTMLElement, page: HTMLElement, foot: HTMLElement) {
+    const route = subpage;
+    const nodes = [top, page, foot];
+    const remember = () => { editor = { route, nodes }; };
+    const form = page.querySelector("form");
+    form?.addEventListener("input", remember);
+    form?.addEventListener("change", remember);
+    // The date shortcuts populate selects programmatically.
+    form?.querySelector("fieldset")?.addEventListener("click", remember);
+    shell.replaceChildren(...nodes, toastEl, overlayEl);
   }
 
   // ---- Main Render ----
   function render() {
     applyVisuals();
+    if (editor && subpage !== editor.route) editor = undefined;
 
     // Mini Pill Mode
     if (winState.miniPill) {
       shell.replaceChildren(renderMiniPill(), toastEl, overlayEl);
+      return;
+    }
+
+    if (editor) {
+      if (!editor.nodes[0].isConnected) {
+        shell.replaceChildren(...editor.nodes, toastEl, overlayEl);
+      }
       return;
     }
 
@@ -2253,7 +2332,6 @@ export function mountDesktopWidget(host: HostBridge) {
     }
 
     const prevQuick = document.getElementById("widget-quick-input") as HTMLInputElement | null;
-    const prevDraft = prevQuick?.value ?? "";
     const quickWasFocused = prevQuick && document.activeElement === prevQuick;
     const prevSearch = document.getElementById("widget-search-input") as HTMLInputElement | null;
     const searchWasFocused = prevSearch && document.activeElement === prevSearch;
@@ -2271,7 +2349,6 @@ export function mountDesktopWidget(host: HostBridge) {
     const clockWrap = el("div", "", "lg-clock-wrap");
     const clockEl = el("strong", "", "lg-clock lg-clock-live");
     const dateEl = el("span", "", "lg-date lg-date-live");
-    formatClock(clockEl, dateEl);
     clockWrap.append(clockEl, dateEl);
 
     const actions = el("div", "", "lg-bar-actions");
@@ -2301,7 +2378,7 @@ export function mountDesktopWidget(host: HostBridge) {
         () => void togglePin(),
         {
           active: winState.windowLayer === "top",
-          className: "lg-icon-btn",
+          className: "lg-icon-btn lg-pin",
         },
       ),
       iconBtn("sliders", "打开设置", () => void desktop.openSettings("appearance"), {
@@ -2311,13 +2388,23 @@ export function mountDesktopWidget(host: HostBridge) {
         className: "lg-icon-btn",
       }),
     );
-    top.append(clockWrap, actions);
+    if (winState.material === "ink") {
+      const landscape = el("div", "", "ink-horizon");
+      landscape.append(dayLandscape(), actions);
+      top.append(clockWrap, landscape);
+    } else {
+      top.append(clockWrap, actions);
+    }
+    formatClock(clockEl, dateEl);
     nodes.push(top);
 
     if (subpageError) {
       nodes.push(el("div", subpageError, "lg-alert-bar"));
     }
 
+    // Reuse the selection for the header so Ink doesn't repeat the first deadline.
+    const selection = data && activeTab === "today" ? pickTodayTasks() : null;
+    let listFocus: HTMLButtonElement | undefined;
     // 2. Context / DDL Strip + Today Focus Chip (in Today view)
     if (data && activeTab === "today") {
       const open = openTasks();
@@ -2367,8 +2454,12 @@ export function mountDesktopWidget(host: HostBridge) {
         },
         "lg-focus-badge",
       );
-      strip.append(leftBtn ?? el("span", "今日清透专注", "lg-date"), focusChip);
-      nodes.push(strip);
+      if (winState.material === "ink" && (!leftBtn || selection?.tasks.includes(soonDdl))) {
+        listFocus = focusChip;
+      } else {
+        strip.append(leftBtn ?? el("span", "今日清透专注", "lg-date"), focusChip);
+        nodes.push(strip);
+      }
 
       // Compact On-Demand Glass Trigger Pills (Calendar / Focus / Search / Filter)
       const pills = el("div", "", "lg-tool-pills");
@@ -2548,9 +2639,13 @@ export function mountDesktopWidget(host: HostBridge) {
         for (const t of inboxTasks) body.append(renderTaskRow(t, { showAssign: true }));
       }
     } else {
-      const { label, tasks } = pickTodayTasks();
+      const { label, tasks } = selection ?? pickTodayTasks();
       const sec = el("div", "", "lg-sec-head");
       sec.append(el("small", `${label} · ${tasks.length}`));
+      if (listFocus) {
+        listFocus.prepend(svgIcon("clock"));
+        sec.append(listFocus);
+      }
       body.append(sec);
       if (!tasks.length) {
         body.append(
@@ -2602,9 +2697,10 @@ export function mountDesktopWidget(host: HostBridge) {
       const capIn = el("input");
       capIn.id = "widget-quick-input";
       const toToday = activeTab === "inbox" ? false : captureToday;
-      capIn.placeholder = toToday ? "记一条今日待办，回车添加…" : "速记到收集箱，回车添加…";
+      capIn.placeholder = toToday ? "记一条待办…" : "速记到收集箱…";
       capIn.setAttribute("aria-label", "挂件快速添加任务");
-      capIn.value = prevDraft;
+      capIn.value = captureDraft;
+      capIn.oninput = () => { captureDraft = capIn.value; };
 
       const targetBtn = btn(
         toToday ? "今日" : "收集箱",
@@ -2647,14 +2743,7 @@ export function mountDesktopWidget(host: HostBridge) {
         e.preventDefault();
         const text = capIn.value.trim();
         if (!text) return;
-        capIn.disabled = true;
-        try {
-          await createQuickTask(text, null, toToday);
-          capIn.value = "";
-        } finally {
-          capIn.disabled = false;
-          capIn.focus();
-        }
+        await createQuickTask(text, null, toToday, true);
       };
 
       capForm.append(capIn, targetBtn, pasteBtn, addBtn);
@@ -2688,7 +2777,7 @@ export function mountDesktopWidget(host: HostBridge) {
       const nextQuick = document.getElementById("widget-quick-input") as HTMLInputElement | null;
       if (nextQuick) {
         nextQuick.focus();
-        nextQuick.setSelectionRange(prevDraft.length, prevDraft.length);
+        nextQuick.setSelectionRange(captureDraft.length, captureDraft.length);
       }
     } else if (searchWasFocused) {
       const nextSearch = document.getElementById("widget-search-input") as HTMLInputElement | null;
@@ -2777,7 +2866,13 @@ export function mountDesktopWidget(host: HostBridge) {
     }
   });
 
+  let visibleDay = localDay();
   clockTimer = window.setInterval(() => {
+    if (localDay() !== visibleDay) {
+      visibleDay = localDay();
+      render();
+      return;
+    }
     const c = shell.querySelector<HTMLElement>(".lg-clock-live");
     const d = shell.querySelector<HTMLElement>(".lg-date-live");
     if (c) formatClock(c, d ?? undefined);
