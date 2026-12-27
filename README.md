@@ -39,6 +39,11 @@ orca plugin update shienaz.quiver-todo
 
 The plugin and desktop app default to `~/QuiverTasks`. Choose a dedicated data folder in Settings. Exported Markdown includes the full JSON snapshot (including deleted tasks and workspace paths).
 
+## 0.3.2 · 工作区切换修复
+
+- 快速切换工作区时，侧栏和状态栏会忽略旧工作区延迟返回的结果。同一工作区的并发查询仍合并为一次读取。
+- 桌面端可在「设置 → 外观与停靠」中选择「浮墨」。插件沿用 Orca 的主题，未增加权限，任务数据格式保持不变。
+
 ## 0.3.1 · 实际专注记录同步（配合桌面端 0.3.1 液态玻璃主挂件与番茄钟）
 
 - **实际专注时长同步**：在任务编辑弹窗「提醒、重复、估时与备注」中新增「实际专注（分钟，可手动校正）」，与桌面端 0.3.1 液态玻璃主挂件内置番茄钟自动累加的 `actualMinutes` / `focusSessions` 双向兼容并纳入 3-way 冲突合并（继续保持 `schemaVersion: 1` 与零新增权限）。
