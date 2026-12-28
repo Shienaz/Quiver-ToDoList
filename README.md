@@ -39,6 +39,10 @@ orca plugin update shienaz.quiver-todo
 
 The plugin and desktop app default to `~/QuiverTasks`. Choose a dedicated data folder in Settings. Exported Markdown includes the full JSON snapshot (including deleted tasks and workspace paths).
 
+## 0.3.4 · 本地 CLI 与共享数据校验
+
+共享数据层升级校验依赖，保留周期任务原有配置和任务修订号。独立 [Quiver CLI](https://github.com/Shienaz/Quiver-ToDoList/releases/tag/v0.3.4) 支持按项目查询、标准输入、请求去重和进度追加，需单独安装。Orca 插件权限保持不变。
+
 ## 0.3.3 · Windows 留白桌面
 
 - Windows 桌面端新增「留白桌面」，可跟随主屏或固定到指定显示器。编辑器与留白互斥显示。
