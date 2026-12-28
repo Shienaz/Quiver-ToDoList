@@ -87,6 +87,21 @@ Quiver uses `Progman` as the Windows desktop owner. It falls back to compatibili
 
 Quiver declares `storage:own`, `workspace:read` and `notifications:show` (unchanged in `0.3.0` — read-only Obsidian indexing requires **zero** extra permissions). Notifications are off by default. The `trusted-worker` can submit notifications for this installation when selected, read/write your local `~/QuiverTasks` shards, read-only index/verify Obsidian directories you explicitly add (respecting your excluded private subdirectories and never modifying any note), check/open local resources you explicitly attach to a project, and query/switch Orca workspaces (`workspace.list`, `project.list`, `workspace.open`). It makes **no network requests**, reads **no credentials or SSH keys**, never runs arbitrary shell commands (only invokes the OS native file/URL opener on explicit user click), and never modifies terminals or agents.
 
+## Local CLI
+
+Download `quiver-cli-0.3.4.tgz` from [the 0.3.4 release](https://github.com/Shienaz/Quiver-ToDoList/releases/tag/v0.3.4), verify its checksum and run `npm install -g --offline --ignore-scripts ./quiver-cli-0.3.4.tgz`. The package includes its runtime dependencies and requires Node.js 22 or newer.
+
+Run the [Quiver CLI](apps/cli/README.md) from this checkout with Node.js 22 or newer. No running GUI or network service is required. Use an existing Quiver data directory.
+
+```sh
+pnpm --silent quiver project current --json
+pnpm --silent quiver resume --json
+pnpm --silent quiver today
+pnpm --silent quiver task add "Review results" --dry-run
+```
+
+The CLI selects the nearest bound project, or accepts an explicit `--project` name or ID. Use `--inbox` for unassigned tasks. Set `QUIVER_READ_ONLY=1` to preview writes only. For other working directories, build with `pnpm --filter @quiver/cli build` and run `node /path/to/quiver.cjs` from that directory.
+
 ## Monorepo Layout
 
 ```text
@@ -95,12 +110,17 @@ Quiver-ToDoList/
 │   ├── core/          # @quiver/core — schema, conditional writes, NodeFsAdapter, resource checks, Markdown codec
 │   └── ui/            # @quiver/ui   — shared monochrome sidebar, calendar, projects & resume UI
 ├── apps/
+│   ├── cli/           # Local project discovery, task queries and conditional progress updates
 │   ├── desktop/       # Rust + Tauri v2 desktop app (tray, global shortcut, cross-process storage)
 │   └── orca-plugin/   # Orca sidebar plugin (worker, panel, status bar, commands & keybindings)
 └── scripts/           # Smoke, concurrency, projects, resume, cross-process race & release scripts
 ```
 
 ## Release Notes
+
+### 0.3.4 · Local CLI and safer Agent workflows
+
+Read the current project, resume work, and query tasks with `quiver`. Use `--stdin` or `--stdin-json` for private input, `--request-id` for retried creates, and `--if-match` for progress updates. Notes require `--include-notes`. This release updates the shared validation library and Linux desktop dependencies. The CLI has a separate download.
 
 ### 0.3.3 · 留白 on Windows
 

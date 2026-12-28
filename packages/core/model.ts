@@ -152,7 +152,7 @@ export const Meta = z
         showEmptyWorkspaces: bool.default(false),
       })
       .passthrough()
-      .default({}),
+      .prefault({}),
   })
   .passthrough();
 
@@ -204,18 +204,29 @@ export const FocusSession = z
   .passthrough();
 export type FocusSessionData = z.infer<typeof FocusSession>;
 
-const taskFields = z.object({
+// Occurrence overrides are sparse. Zod 4 applies defaults even inside
+// partial(), so defaults belong only to complete task records.
+const taskPatch = z.object({
   title: str.min(1),
-  notes: str.default(""),
-  priority: z.enum(["low", "medium", "high", "urgent"]).default("medium"),
-  workspaceId: id("ws").nullable().default(null),
-  tags: str.array().default([]),
-  energyLevel: z.enum(["low", "medium", "high"]).default("medium"),
-  cooldownFriendly: bool.default(false),
-  estimatedMinutes: num.nullable().default(null),
+  notes: str,
+  priority: z.enum(["low", "medium", "high", "urgent"]),
+  workspaceId: id("ws").nullable(),
+  tags: str.array(),
+  energyLevel: z.enum(["low", "medium", "high"]),
+  cooldownFriendly: bool,
+  estimatedMinutes: num.nullable(),
   actualMinutes: num.nonnegative().optional(),
   requiredHost: z.enum(["orca", "desktop"]).nullable().optional(),
   blocked: bool.optional(),
+});
+const taskFields = taskPatch.extend({
+  notes: taskPatch.shape.notes.default(""),
+  priority: taskPatch.shape.priority.default("medium"),
+  workspaceId: taskPatch.shape.workspaceId.default(null),
+  tags: taskPatch.shape.tags.default([]),
+  energyLevel: taskPatch.shape.energyLevel.default("medium"),
+  cooldownFriendly: taskPatch.shape.cooldownFriendly.default(false),
+  estimatedMinutes: taskPatch.shape.estimatedMinutes.default(null),
 });
 const dueDate = time.or(str.date());
 export const Recurrence = z
@@ -226,7 +237,7 @@ export const Recurrence = z
     anchorReminder: time.nullable(),
     nextIndex: num.int().nonnegative(),
     // Restore the baseline for fields overridden only in this occurrence.
-    restore: taskFields.partial().optional(),
+    restore: taskPatch.partial().optional(),
   })
   .passthrough();
 export type RepeatRule = z.infer<typeof Recurrence>;
@@ -236,6 +247,10 @@ export const Item = z
     ...entity,
     id: id("item"),
     shortCode: str.optional(),
+    cliCreation: z.object({
+      key: str.regex(/^[0-9a-f]{64}$/),
+      fingerprint: str.regex(/^[0-9a-f]{64}$/),
+    }).optional(),
     ...taskFields.shape,
     status: z
       .enum(["inbox", "todo", "in_progress", "done", "archived"])

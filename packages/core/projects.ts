@@ -321,7 +321,7 @@ function truncateMultiline(s: string, max: number): string {
   return clean.slice(0, Math.max(1, max - 1)) + "…";
 }
 
-function localDayFromIso(iso: string): string {
+export function localDayFromIso(iso: string): string {
   if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
   const d = new Date(iso);
   const y = d.getFullYear();

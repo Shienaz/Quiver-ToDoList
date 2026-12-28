@@ -2,6 +2,7 @@
   "private": true,
   "license": "MIT",
   "scripts": {
+    "quiver": "tsx apps/cli/src/main.ts",
     "build": "pnpm -r build",
     "test": "pnpm -r test",
     "typecheck": "tsc --noEmit",

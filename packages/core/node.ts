@@ -28,6 +28,20 @@ export interface NodeFsOptions {
   staleLockMs?: number;
 }
 
+// CLI discovery must not create missing directories or follow shard symlinks.
+async function existingFiles(dir: string) {
+  try {
+    if (!(await fs.lstat(dir)).isDirectory()) throw Error("无效的数据目录");
+    const entries = await fs.readdir(dir, { withFileTypes: true });
+    if (entries.some((f) => f.name.endsWith(".json") && !f.isFile()))
+      throw Error("需要常规 JSON 文件");
+    return entries.map((f) => f.name);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+}
+
 function canonicalRoot(root: string): string {
   const resolved = resolve(root);
   if (!existsSync(resolved)) return resolved;
@@ -135,6 +149,18 @@ export class NodeFsAdapter implements StorageAdapter {
     return this.readRaw(this.path(p));
   }
 
+  async listExisting(dir: "items" | "workspaces") {
+    return (await existingFiles(this.path(dir))).filter(f=>f.endsWith(".json")).sort();
+  }
+
+  // Bound the CLI snapshot before allocating or decoding each record.
+  async readExisting(p:string) {
+    const file=this.path(p);
+    const st=await fs.lstat(file);
+    if(!st.isFile() || st.size>8*1024*1024) throw Error("无效或过大的记录");
+    return fs.readFile(file,"utf8");
+  }
+
   async readAll() {
     const readDir = async (dir: "items" | "workspaces") => {
       const files = (await this.list(dir))
@@ -158,6 +184,16 @@ export class NodeFsAdapter implements StorageAdapter {
       readDir("workspaces"),
     ]);
     return { meta, items, workspaces };
+  }
+
+  // Serialize CLI read/allocate/create cycles. The item write still takes
+  // the standard item and project locks shared by the desktop and plugin.
+  async withTaskCreationLock<T>(
+    run: (check: () => Promise<void>) => Promise<T>,
+  ) {
+    if (!(await fs.lstat(this.path("meta.json"))).isFile())
+      throw Error("无效的 Quiver 元数据");
+    return this.withFileLock(this.path(".cli-create"), run);
   }
 
   async write(p: string, s: string) {

@@ -4,6 +4,7 @@ import {
   markdown,
   parseMarkdown,
   Item,
+  Recurrence,
   Meta,
   Store,
   MemoryStorageAdapter,
@@ -22,6 +23,13 @@ import {
   type Receiver,
   type ReminderPrefs,
 } from "./index";
+
+test("schema defaults never fill missing recurring task overrides", () => {
+  const restore={title:"改这一次"};
+  const rule=Recurrence.parse({unit:"week",interval:1,anchor:"2027-01-01",anchorReminder:null,nextIndex:1,restore});
+  assert.deepEqual(rule.restore,restore);
+  assert.equal(Meta.parse({}).preferences.ddlSoonDays,3);
+});
 
 const here: Receiver = { host: "desktop", id: "test-1" };
 const other: Receiver = { host: "orca", id: "test-2" };

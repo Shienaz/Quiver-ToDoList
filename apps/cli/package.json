@@ -1,0 +1,19 @@
+{
+  "name": "@quiver/cli",
+  "version": "0.3.4",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "quiver": "./dist/quiver.cjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node ../../scripts/bundle-cli.mjs",
+    "test": "pnpm build && tsx --test src/cli.test.ts"
+  },
+  "dependencies": {
+    "@quiver/core": "workspace:*"
+  }
+}

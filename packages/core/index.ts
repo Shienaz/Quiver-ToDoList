@@ -195,6 +195,7 @@ export interface SaveOptions<T = Task | Space> {
   mode?: "create" | "update" | "auto";
   base?: RecordBaseline<T>;
   allowDeleted?: boolean;
+  checkProject?: boolean;
 }
 
 export interface MergeReport {
@@ -750,7 +751,7 @@ export class Store {
   async update<T extends Task | Space>(
     base: RecordBaseline<T>,
     next: T,
-    options?: { allowDeleted?: boolean },
+    options?: { allowDeleted?: boolean; checkProject?: boolean },
   ): Promise<{ record: T; hash: string }> {
     if (
       base.record.id !== next.id ||
@@ -763,6 +764,7 @@ export class Store {
       mode: "update",
       base,
       allowDeleted: options?.allowDeleted,
+      checkProject: options?.checkProject,
     });
   }
 
@@ -825,7 +827,8 @@ export class Store {
     if (
       item &&
       (record as Task).workspaceId &&
-      (options?.mode === "create" ||
+      (options?.checkProject ||
+        options?.mode === "create" ||
         (options?.base &&
           (options.base.record as Task).workspaceId !==
             (record as Task).workspaceId))
@@ -971,11 +974,25 @@ export class Store {
   }
 
   async load(): Promise<Data> {
-    this.conflicts = [];
     const bundle = this.fs.readAll ? await this.fs.readAll() : null;
+    return this.loadBundle(bundle, false);
+  }
+
+  // A CLI query must not initialize storage or reconcile sync-conflict copies.
+  // Keep the exact same validation and byte baselines as a normal load.
+  async loadSnapshot(bundle: ShardBundle): Promise<Data> {
+    return this.loadBundle(bundle, true);
+  }
+
+  private async loadBundle(
+    bundle: ShardBundle | null,
+    snapshot: boolean,
+  ): Promise<Data> {
+    this.conflicts = [];
     let raw = bundle ? bundle.meta : await this.fs.read("meta.json");
     let meta: MetaData;
     if (raw === null) {
+      if (snapshot) throw Error("缺少 Quiver 元数据");
       meta = Meta.parse({ lastModifiedBy: this.host });
       const created = await this.writeConditional(
         "meta.json",
@@ -1016,6 +1033,10 @@ export class Store {
       const conflictFiles = files.filter((f) => f.includes(".sync-conflict-"));
       let mutated = false;
       for (const f of conflictFiles) {
+        if (snapshot) {
+          this.conflicts.push(dir + "/" + f);
+          continue;
+        }
         const path = dir + "/" + f,
           body = preloaded ? (preloaded[f] ?? null) : await this.fs.read(path);
         if (body === null) continue;
