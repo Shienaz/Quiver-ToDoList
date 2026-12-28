@@ -70,6 +70,19 @@ Download the latest release from [GitHub Releases](https://github.com/Shienaz/Qu
 - Closing the window hides to the system tray; quit from the tray menu.
 - Both Orca and Desktop default to `~/QuiverTasks` and share data safely on the same machine (`schemaVersion: 1` sharded JSON).
 
+#### 留白 · Windows desktop mode
+
+Choose **设置 → 外观与停靠 → 留白桌面** to show a clock, up to three tasks, and the latest project or week on one display. Quiver leaves the wallpaper file untouched.
+
+- Under **显示器**, choose **跟随主屏** (default) or a specific display. If the selected display disconnects, Quiver temporarily uses the primary screen and returns when the original display reconnects. Positions use the target display's work area and text follows its DPI. The editor keeps its own position.
+- Drag the three labels in the settings preview or move a focused label with the arrow keys. **默认布局** restores the original positions.
+- Press `Win+D` to view the desktop. **兼容显示** (default) places transparent text above the icon layer and below applications. Mouse clicks pass through to the desktop. **图标下方** embeds surfaces behind icons on compatible Windows shells. Switch back to **兼容显示** if the text disappears.
+- Press `Alt+Shift+L` or click the tray icon to toggle the editor. `Alt+Shift+Q` opens quick capture by default. The desktop text disappears while the editor is visible. Minimize the editor or press `Esc` on the main view to restore it. Opening Settings alone keeps the desktop visible. Launching Quiver again opens the existing editor.
+- **仅显示时钟** shares the privacy setting with the editor. The desktop omits the other two regions entirely.
+- Choose **桌面挂件** to return to the previous appearance. The tray menu also lets you switch modes.
+
+Quiver uses `Progman` as the Windows desktop owner. It falls back to compatibility mode if the separate wallpaper layer is missing, and to the widget if it cannot attach the desktop surfaces. The layout follows the chosen display. Choose the text color manually to suit your wallpaper.
+
 ## Permissions Transparency (Orca)
 
 Quiver declares `storage:own`, `workspace:read` and `notifications:show` (unchanged in `0.3.0` — read-only Obsidian indexing requires **zero** extra permissions). Notifications are off by default. The `trusted-worker` can submit notifications for this installation when selected, read/write your local `~/QuiverTasks` shards, read-only index/verify Obsidian directories you explicitly add (respecting your excluded private subdirectories and never modifying any note), check/open local resources you explicitly attach to a project, and query/switch Orca workspaces (`workspace.list`, `project.list`, `workspace.open`). It makes **no network requests**, reads **no credentials or SSH keys**, never runs arbitrary shell commands (only invokes the OS native file/URL opener on explicit user click), and never modifies terminals or agents.
@@ -88,6 +101,10 @@ Quiver-ToDoList/
 ```
 
 ## Release Notes
+
+### 0.3.3 · 留白 on Windows
+
+Show the clock, tasks and project directly on one display. Choose a monitor and drag the labels in the settings preview to arrange the text. Compatibility mode keeps the text visible over live wallpapers. Opening the editor temporarily hides the desktop text. Launching Quiver again reuses the running Windows app. The Orca plugin keeps its permissions and task format.
 
 ### 0.3.2 · Floating Ink and Orca workspace switching
 

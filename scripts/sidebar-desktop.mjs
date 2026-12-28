@@ -132,6 +132,15 @@ try {
   await store.create(deletedTask);
 
   const sharedPrefs = {
+    liubai: false,
+    liubaiMonitor: "",
+    liubaiScreens: [
+      {id:"main",primary:true,label:"显示器 2 · 主屏 · 2560 × 1440",width:2560,height:1392,scale:1},
+      {id:"left",primary:false,label:"显示器 1 · 左侧 · 2560 × 1600",width:2560,height:1528,scale:1.5},
+    ],
+    liubaiCompatibility: true,
+    liubaiAvailable: true,
+    liubaiLayout: [94, 8, 95, 57, 14, 92],
     miniPill: false,
     pinned: true,
     windowLayer: "top",
@@ -172,6 +181,22 @@ try {
         if (cmd === "pick_folder") return "E:\\Vault\\Picked";
         if (cmd === "pick_file") return "E:\\Vault\\Picked\\note.md";
         if (op === "desktopState") return stateFor(surface);
+        if (op === "setLiubai") {
+          sharedPrefs.liubai = path === "true";
+          return stateFor(surface);
+        }
+        if (op === "setLiubaiMonitor") {
+          sharedPrefs.liubaiMonitor = path;
+          return stateFor(surface);
+        }
+        if (op === "setLiubaiLayout") {
+          sharedPrefs.liubaiLayout = JSON.parse(path);
+          return stateFor(surface);
+        }
+        if (op === "setLiubaiCompatibility") {
+          sharedPrefs.liubaiCompatibility = path === "true";
+          return stateFor(surface);
+        }
         if (op === "focusWidget") {
           focusWidgetCalls++;
           return null;
@@ -314,6 +339,11 @@ try {
       window.__TAURI__ = {
         core: {
           invoke: async (cmd, args) => {
+            if (cmd === "liubai_frame") {
+              window.__pixels = args;
+              window.__frames = (window.__frames || 0) + 1;
+              return;
+            }
             const result = await window.rpc({ cmd, ...(args || {}) });
             if (args?.op === "readAll") window.__taskReads++;
             return result;
@@ -366,6 +396,7 @@ try {
   {
     const page = await browser.newPage({
       viewport: { width: 360, height: 580 },
+      screen: { width: 1440, height: 900 },
       reducedMotion: "reduce",
     });
     page.on("pageerror", (e) => errors.push(e.message));
@@ -378,6 +409,60 @@ try {
     );
     await page.waitForSelector(".lg-shell");
     await page.waitForSelector(".lg-row-title:has-text('核对检索实验表格')");
+
+    // Decode exactly the RGBA message consumed by the Windows shell, with no
+    // filesystem access or changes to the user's wallpaper.
+    const frames = await page.evaluate(() => {
+      const state = (patch) => window.__listeners["desktop-state"]({ payload: { surface: "widget", ...patch } });
+      state({ liubai: true });
+      const message = window.__pixels;
+      const header = new DataView(message.buffer);
+      const preview = document.createElement("div");
+      preview.id = "liubai-fixture";
+      preview.style.cssText = "position:fixed;inset:0;z-index:99999;background:linear-gradient(135deg,#2b383d,#596853)";
+      document.body.append(preview);
+      let offset = 4;
+      const lengths = [];
+      for (const [x,y] of [[94,8],[95,57],[14,92]]) {
+        const canvas = document.createElement("canvas");
+        canvas.width = header.getUint32(offset, true);
+        canvas.height = header.getUint32(offset + 4, true);
+        offset += 8;
+        const pixels = new Uint8ClampedArray(message.buffer, offset, canvas.width * canvas.height * 4);
+        lengths.push(pixels.some((b,i) => (i % 4 === 3) && b > 0));
+        canvas.getContext("2d").putImageData(new ImageData(pixels, canvas.width, canvas.height), 0, 0);
+        canvas.style.cssText = `position:absolute;left:${x}%;top:${y}%;transform:translate(-${x}%,-${y}%)`;
+        preview.append(canvas);
+        offset += pixels.length;
+      }
+      const count = window.__frames;
+      window.__listeners["liubai-tick"]({});
+      const unchanged = count === window.__frames;
+      state({ liubaiMonitor: "left" });
+      const scaled = new DataView(window.__pixels.buffer).getUint32(4, true);
+      if (scaled !== Math.round(header.getUint32(4, true) * 1.5)) throw new Error("wrong monitor DPI");
+      state({ liubaiMonitor: "" });
+      state({ privacyBlur: true });
+      const privatePixels = window.__pixels;
+      const meta = new DataView(privatePixels.buffer);
+      const privateOk = meta.getUint32(0, true) === 1 &&
+        privatePixels.length === 12 + 4 * meta.getUint32(4, true) * meta.getUint32(8, true);
+      state({ privacyBlur: false, liubai: false });
+      return [lengths, offset === message.byteLength, unchanged, privateOk];
+    });
+    assert.deepEqual(frames, [[true,true,true],true,true,true]);
+    if (screenshotDir) {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await shoot(page, "liubai.png");
+      await page.setViewportSize({ width: 360, height: 580 });
+    }
+    await page.evaluate(() => document.getElementById("liubai-fixture").remove());
+    await page.evaluate(() => window.__listeners["desktop-state"]({ payload: { surface: "widget", liubai: true } }));
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(50);
+    assert.equal(hideCalls, 1);
+    hideCalls = 0;
+    await page.evaluate(() => window.__listeners["desktop-state"]({ payload: { surface: "widget", liubai: false } }));
 
     // Verify valid Apple Liquid Glass CSS optical layers (zero silently dropped light-dark gradients!)
     const optics = await page.evaluate(() => {
@@ -692,6 +777,51 @@ try {
     assert.equal(await page.locator("#add-task").count(), 0);
 
     // Tab 1: Appearance & Docking controls
+    await page.getByRole("button", { name: "留白桌面", exact: true }).click();
+    await page.waitForSelector(".cfg-scene");
+    const monitor = page.getByRole("combobox", {name:"留白显示器"});
+    assert.equal(await monitor.inputValue(), "");
+    assert.equal(await monitor.locator("option").count(), 3);
+    await monitor.selectOption("left");
+    await page.waitForFunction(() => document.querySelector(".cfg-screen select").value === "left");
+    assert.equal(sharedPrefs.liubaiMonitor, "left");
+    await page.evaluate((screens) => window.__listeners["desktop-state"]({
+      payload: {surface:"settings",liubaiScreens:screens},
+    }), sharedPrefs.liubaiScreens.slice(0,1));
+    await page.waitForSelector(".cfg-group small:has-text('重新连接')");
+    assert.equal(await monitor.inputValue(), "left");
+    await page.evaluate((screens) => window.__listeners["desktop-state"]({
+      payload: {surface:"settings",liubaiScreens:screens},
+    }), sharedPrefs.liubaiScreens);
+    assert.equal(await monitor.inputValue(), "left");
+    assert.match(await monitor.locator("option:checked").innerText(), /左侧/);
+    await checkOverflow(page, "liubai-displays", [[360,540],[460,650]], ".cfg-screen,.cfg-scene,.cfg-body");
+    await page.getByRole("button", { name: "图标下方", exact: true }).click();
+    await page.waitForSelector('button[aria-pressed="true"]:has-text("图标下方")');
+    assert.equal(sharedPrefs.liubaiCompatibility, false);
+    await page.getByRole("button", { name: "兼容显示", exact: true }).click();
+    await page.waitForSelector('button[aria-pressed="true"]:has-text("兼容显示")');
+    assert.equal(sharedPrefs.liubaiCompatibility, true);
+    await shoot(page, "liubai-settings.png");
+    const clockMarker = page.locator('[data-tile="0"]');
+    await clockMarker.press("ArrowLeft");
+    await page.waitForFunction(() => document.querySelector('[data-tile="0"]').style.left === "92%");
+    assert.equal(sharedPrefs.liubaiLayout[0], 92);
+    const rect = await clockMarker.boundingBox();
+    await page.mouse.move(rect.x + 10, rect.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(rect.x - 50, rect.y + 35, { steps: 5 });
+    await page.mouse.up();
+    await page.waitForTimeout(100);
+    assert.ok(sharedPrefs.liubaiLayout[0] < 90);
+    await page.getByRole("button", { name: "仅显示时钟" }).click();
+    await page.waitForSelector('[data-tile="1"]', {state: "detached"});
+    await page.getByRole("button", { name: "恢复内容" }).click();
+    await page.waitForSelector('[data-tile="2"]');
+    await page.getByRole("button", { name: "默认布局" }).click();
+    await page.getByRole("button", { name: "桌面挂件", exact: true }).click();
+    await page.waitForSelector(".cfg-scene", {state: "detached"});
+    assert.equal(sharedPrefs.liubai, false);
     await page.locator('input[aria-label="玻璃雾度"]').fill("26");
     await page.locator('input[aria-label="玻璃雾度"]').dispatchEvent("change");
     assert.equal(sharedPrefs.glassOpacity, 26);
@@ -831,7 +961,7 @@ try {
 
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: Orca isolation, glass/ink/solid widget, ink layouts, calendar, focus, search, draft retention, conflict merge, project resume, Git drift, Obsidian, quick capture, Pomodoro, mini pill & settings",
+    "PASS: Liubai pixels, privacy, layout and Escape, Orca isolation, glass/ink/solid widget, ink layouts, calendar, focus, search, draft retention, conflict merge, project resume, Git drift, Obsidian, quick capture, Pomodoro, mini pill & settings",
   );
 } finally {
   await browser.close();

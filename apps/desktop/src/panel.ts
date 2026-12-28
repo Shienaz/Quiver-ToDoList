@@ -1,4 +1,5 @@
 import { mountDesktopWidget } from "@quiver/ui/desktop-widget";
+import { createScenePublisher } from "./liubai";
 import { mountDesktopSettings } from "@quiver/ui/desktop-settings";
 import { Store, deliverReminders } from "@quiver/core";
 import type {
@@ -55,6 +56,10 @@ const bridge: HostBridge = {
   desktop: {
     surface,
     getState: () => call<DesktopWindowState>("desktopState"),
+    setLiubai: (enabled) => call<DesktopWindowState>("setLiubai", String(enabled)),
+    setLiubaiMonitor: (id) => call<DesktopWindowState>("setLiubaiMonitor", id),
+    setLiubaiCompatibility: (enabled) => call<DesktopWindowState>("setLiubaiCompatibility", String(enabled)),
+    setLiubaiLayout: (xy) => call<DesktopWindowState>("setLiubaiLayout", JSON.stringify(xy)),
     focusWidget: () => call<void>("focusWidget"),
     openSettings: (section: DesktopSettingsSection = "appearance") =>
       call<void>("openSettings", section),
@@ -182,7 +187,9 @@ const bridge: HostBridge = {
 if (surface === "settings") {
   mountDesktopSettings(bridge, initialSection);
 } else {
-  mountDesktopWidget(bridge);
+  const publish = createScenePublisher((pixels) => core.invoke<void>("liubai_frame", pixels));
+  const widget = mountDesktopWidget(bridge, publish);
+  void event.listen("liubai-tick", widget.publishScene);
 
   // Only the primary desktop widget runs the native reminder loop to avoid duplicate checks.
   const reminders = new Store(bridge.storage, "desktop");

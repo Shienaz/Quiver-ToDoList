@@ -92,7 +92,22 @@ export type DesktopSettingsSection =
   | "reminders"
   | "system";
 
+export interface LiubaiScreen {
+  id: string;
+  label: string;
+  primary: boolean;
+  width: number;
+  height: number;
+  scale: number;
+}
+
 export interface DesktopWindowState {
+  liubaiMonitor?: string;
+  liubaiScreens?: LiubaiScreen[];
+  liubaiAvailable?: boolean;
+  liubai?: boolean;
+  liubaiCompatibility?: boolean;
+  liubaiLayout?: number[];
   surface: DesktopSurface;
   widgetMode: boolean;
   miniPill: boolean;
@@ -106,6 +121,10 @@ export interface DesktopWindowState {
 }
 
 export interface DesktopBridge {
+  setLiubaiMonitor?(id: string): Promise<DesktopWindowState>;
+  setLiubai?(enabled: boolean): Promise<DesktopWindowState>;
+  setLiubaiCompatibility?(enabled: boolean): Promise<DesktopWindowState>;
+  setLiubaiLayout?(positions: number[]): Promise<DesktopWindowState>;
   surface: DesktopSurface;
   getState(): Promise<DesktopWindowState>;
   focusWidget(): Promise<void>;

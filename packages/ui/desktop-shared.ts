@@ -1,4 +1,10 @@
-import type { FocusSessionData, PomodoroPresetId, PomodoroState } from "@quiver/core";
+import type { DesktopWindowState, FocusSessionData, PomodoroPresetId, PomodoroState } from "@quiver/core";
+
+export function liubaiScreen(state: DesktopWindowState) {
+  const screens = state.liubaiScreens ?? [];
+  return screens.find((s) => s.id === state.liubaiMonitor) ??
+    screens.find((s) => s.primary) ?? screens[0];
+}
 
 const PREFS_KEY = "quiver.desktop.pomodoro.v1";
 const UNBOUND_KEY = "quiver.desktop.unbound-focus.v1";

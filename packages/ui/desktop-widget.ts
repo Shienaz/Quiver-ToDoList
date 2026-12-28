@@ -81,6 +81,7 @@ import {
   copyToClipboard,
   el,
   iconBtn,
+  liubaiScreen,
   loadPomoPrefs,
   loadUnboundSessions,
   playGentleChime,
@@ -158,7 +159,19 @@ const FIELD_LABELS: Record<EditableTaskField, string> = {
   deletedAt: "删除状态",
 };
 
-export function mountDesktopWidget(host: HostBridge) {
+export interface DesktopScene {
+  scale?: number;
+  light: boolean;
+  private: boolean;
+  heading: string;
+  tasks: string[];
+  count: number;
+  project: string;
+  step: string;
+  focus: string;
+}
+
+export function mountDesktopWidget(host: HostBridge, publish?: (view: DesktopScene | null) => void) {
   const desktop = host.desktop!;
   const store = new Store(host.storage, "desktop");
   document.documentElement.dataset.surface = "widget";
@@ -281,6 +294,7 @@ export function mountDesktopWidget(host: HostBridge) {
     };
     // Don't replace a scrolled list on every opacity tick or duplicate IPC reply.
     if (
+      prev.liubai === winState.liubai &&
       prev.material === winState.material &&
       prev.ink === winState.ink &&
       prev.privacyBlur === winState.privacyBlur &&
@@ -288,6 +302,9 @@ export function mountDesktopWidget(host: HostBridge) {
       prev.windowLayer === winState.windowLayer
     ) {
       applyVisuals();
+      if (winState.liubai && liubaiScreen(prev)?.scale !== liubaiScreen(winState)?.scale) {
+        publishScene();
+      }
       return;
     }
     render();
@@ -1354,10 +1371,10 @@ export function mountDesktopWidget(host: HostBridge) {
   }
 
   // ---- Pick Today Tasks ----
-  function pickTodayTasks(): { label: string; tasks: Task[] } {
+  function pickTodayTasks(unfiltered = false): { label: string; tasks: Task[] } {
     const today = localDay();
     const open = openTasks();
-    if (searchQuery.trim()) {
+    if (!unfiltered && searchQuery.trim()) {
       const q = searchQuery.trim().toLowerCase();
       const matched = open.filter((t) => {
         const code = data ? displayShortCode(t, data.workspaces) : "";
@@ -1365,14 +1382,14 @@ export function mountDesktopWidget(host: HostBridge) {
       });
       return { label: `搜索结果`, tasks: matched };
     }
-    if (dayFilter) {
+    if (!unfiltered && dayFilter) {
       const byDay = open.filter((t) => t.dueAt && localDay(t.dueAt) === dayFilter);
       return { label: `${dayFilter} 待办`, tasks: byDay };
     }
-    if (todayFilter === "ddl") {
+    if (!unfiltered && todayFilter === "ddl") {
       return { label: "逾期与临期", tasks: ddl(open) };
     }
-    if (todayFilter === "cooldown") {
+    if (!unfiltered && todayFilter === "cooldown") {
       return { label: "冷却期可做", tasks: open.filter(cool) };
     }
     const todayOrOverdue = ddl(open).filter((t) => t.dueAt && localDay(t.dueAt) <= today);
@@ -2299,8 +2316,45 @@ export function mountDesktopWidget(host: HostBridge) {
     shell.replaceChildren(...nodes, toastEl, overlayEl);
   }
 
+  function latestProject() {
+    return activeProjects()
+      .filter((w) => !w.paused && hasRecentContext(w))
+      .sort((a, b) =>
+        Date.parse(b.recentContext?.updatedAt ?? b.updatedAt) -
+          Date.parse(a.recentContext?.updatedAt ?? a.updatedAt) || projectOrder(a, b),
+      )[0];
+  }
+
+  function publishScene() {
+    if (!publish) return;
+    if (!winState.liubai) return publish(null);
+    const view: DesktopScene = {
+      scale: liubaiScreen(winState)?.scale,
+      private: winState.privacyBlur, light: winState.ink === "light",
+      heading: "今日", tasks: [], count: 0, project: "", step: "", focus: "",
+    };
+    if (!view.private && data) {
+      const { label, tasks } = pickTodayTasks(true);
+      view.heading = label;
+      view.count = tasks.length;
+      view.tasks = tasks.slice(0, 3).map((t) => t.title);
+      const project = latestProject() ?? activeProjects().find((w) => !w.paused && w.id === tasks[0]?.workspaceId);
+      if (project) {
+        view.project = project.name;
+        const next = resolveNextStep(project, data.items, data.workspaces);
+        if (next.kind === "task" || next.kind === "text") view.step = next.text;
+      }
+      if (pomo.status === "running" || pomo.status === "paused") {
+        const label = pomo.status === "paused" ? "已暂停" : phaseLabel(pomo.phase);
+        view.focus = label + " · " + Math.ceil(pomo.remainingMs / 60000) + " 分钟";
+      }
+    }
+    publish(view);
+  }
+
   // ---- Main Render ----
   function render() {
+    publishScene();
     applyVisuals();
     if (editor && subpage !== editor.route) editor = undefined;
 
@@ -2384,7 +2438,7 @@ export function mountDesktopWidget(host: HostBridge) {
       iconBtn("sliders", "打开设置", () => void desktop.openSettings("appearance"), {
         className: "lg-icon-btn",
       }),
-      iconBtn("hide", "隐藏挂件到托盘", () => void desktop.hideWindow(), {
+      iconBtn("hide", winState.liubai ? "返回留白桌面" : "隐藏挂件到托盘", () => void desktop.hideWindow(), {
         className: "lg-icon-btn",
       }),
     );
@@ -2415,14 +2469,7 @@ export function mountDesktopWidget(host: HostBridge) {
         localDay(),
         loadUnboundSessions(),
       );
-      const activeProj = activeProjects()
-        .filter((w) => !w.paused && hasRecentContext(w))
-        .sort(
-          (a, b) =>
-            Date.parse(b.recentContext?.updatedAt ?? b.updatedAt) -
-              Date.parse(a.recentContext?.updatedAt ?? a.updatedAt) ||
-            projectOrder(a, b),
-        )[0];
+      const activeProj = latestProject();
 
       const strip = el("div", "", "lg-context-strip");
       let leftBtn: HTMLElement | null = null;
@@ -2790,7 +2837,7 @@ export function mountDesktopWidget(host: HostBridge) {
 
   // ---- Keyboard Shortcuts (Zero animation on keyboard triggers) ----
   window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
+    if (e.key === "Escape" && !e.isComposing) {
       if (!overlayEl.hidden) {
         closeOverlay();
         return;
@@ -2804,6 +2851,10 @@ export function mountDesktopWidget(host: HostBridge) {
       if (subpage) {
         subpage = null;
         render();
+        return;
+      }
+      if (winState.liubai) {
+        void desktop.hideWindow();
         return;
       }
     }
@@ -2857,6 +2908,7 @@ export function mountDesktopWidget(host: HostBridge) {
     if (ev.type === "state" && ev.state) {
       applyDesktopState(ev.state);
     } else if (ev.type === "capture") {
+      if (winState.liubai && (editor || !overlayEl.hidden)) return;
       subpage = null;
       if (activeTab === "pomodoro") activeTab = "today";
       render();
@@ -2887,6 +2939,7 @@ export function mountDesktopWidget(host: HostBridge) {
     });
 
   return {
+    publishScene,
     dispose() {
       stopTicker();
       if (clockTimer !== undefined) window.clearInterval(clockTimer);

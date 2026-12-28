@@ -98,7 +98,18 @@ pub struct DesktopPrefs {
     pub mini_pill: bool,
     pub click_through: bool,
     pub privacy_blur: bool,
+    pub liubai: bool,
+    pub liubai_compatibility: bool,
+    pub liubai_monitor: String,
+    pub liubai_layout: [u8; 6],
     pub widget_bounds: Option<Bounds>,
+}
+
+// Coordinates in percent of the space left after subtracting each block's size.
+pub const LIUBAI_DEFAULT: [u8; 6] = [94, 8, 95, 57, 14, 92];
+
+pub fn parse_layout(v: &Value) -> Option<[u8; 6]> {
+    serde_json::from_value::<[u8; 6]>(v.clone()).ok().filter(|xy| xy.iter().all(|&n| n <= 100))
 }
 
 const GLASS_SCHEMA_VERSION: u64 = 2;
@@ -113,6 +124,10 @@ impl Default for DesktopPrefs {
             mini_pill: false,
             click_through: false,
             privacy_blur: false,
+            liubai: false,
+            liubai_compatibility: true,
+            liubai_monitor: String::new(),
+            liubai_layout: LIUBAI_DEFAULT,
             widget_bounds: None,
         }
     }
@@ -188,6 +203,10 @@ impl DesktopPrefs {
             // Never start locked in click-through across restarts so user always has control.
             click_through: false,
             privacy_blur: v["privacyBlur"].as_bool().unwrap_or(false),
+            liubai: cfg!(windows) && v["liubai"].as_bool().unwrap_or(false),
+            liubai_compatibility: v["liubaiCompatibility"].as_bool().unwrap_or(true),
+            liubai_monitor: v["liubaiMonitor"].as_str().unwrap_or_default().to_owned(),
+            liubai_layout: parse_layout(&v["liubaiLayout"]).unwrap_or(LIUBAI_DEFAULT),
             widget_bounds: Bounds::from_json(&v["widgetBounds"]),
         }
     }
@@ -196,7 +215,15 @@ impl DesktopPrefs {
         self.window_layer == "top"
     }
 
+    pub fn editor_layer(&self) -> &str {
+        if self.liubai && self.window_layer == "bottom" { "normal" } else { &self.window_layer }
+    }
+
     pub fn state_json(&self, surface: &str) -> Value {
+        #[cfg(windows)]
+        let screens = crate::liubai::screen_list();
+        #[cfg(not(windows))]
+        let screens = json!([]);
         json!({
             "surface": surface,
             "widgetMode": surface == "widget",
@@ -205,6 +232,12 @@ impl DesktopPrefs {
             "windowLayer": self.window_layer,
             "clickThrough": self.click_through,
             "privacyBlur": self.privacy_blur,
+            "liubaiAvailable": cfg!(windows),
+            "liubai": self.liubai,
+            "liubaiCompatibility": self.liubai_compatibility,
+            "liubaiMonitor": self.liubai_monitor,
+            "liubaiScreens": screens,
+            "liubaiLayout": self.liubai_layout,
             "ink": self.ink,
             "glassOpacity": self.glass_opacity,
             "material": self.material.name()
@@ -224,6 +257,10 @@ impl DesktopPrefs {
         obj.insert("widgetPinned".into(), json!(self.is_pinned()));
         obj.insert("miniPill".into(), json!(self.mini_pill));
         obj.insert("privacyBlur".into(), json!(self.privacy_blur));
+        obj.insert("liubai".into(), json!(self.liubai));
+        obj.insert("liubaiCompatibility".into(), json!(self.liubai_compatibility));
+        obj.insert("liubaiMonitor".into(), json!(self.liubai_monitor));
+        obj.insert("liubaiLayout".into(), json!(self.liubai_layout));
         if let Some(b) = self.widget_bounds {
             obj.insert("widgetBounds".into(), b.to_json());
         }
@@ -443,7 +480,7 @@ fn find_windows_desktop_owner() -> isize {
 }
 
 #[cfg(target_os = "windows")]
-fn apply_windows_widget_shell(w: &WebviewWindow) {
+fn apply_windows_widget_shell(w: &WebviewWindow, liubai: bool) {
     let Ok(hwnd) = w.hwnd() else {
         return;
     };
@@ -525,14 +562,14 @@ fn apply_windows_widget_shell(w: &WebviewWindow) {
 
         // 2. Remove minimize box so Win+M / MinimizeAll cannot minimize the widget.
         let style = get_long(raw_hwnd, GWL_STYLE);
-        let next_style = style & !WS_MINIMIZEBOX;
+        let next_style = if liubai { style | WS_MINIMIZEBOX } else { style & !WS_MINIMIZEBOX };
         if next_style != style {
             set_long(raw_hwnd, GWL_STYLE, next_style);
             changed = true;
         }
 
         // 3. Exclude from Aero Peek hover on the Show Desktop taskbar corner.
-        let excluded: u32 = 1;
+        let excluded: u32 = u32::from(!liubai);
         let _ = DwmSetWindowAttribute(
             raw_hwnd,
             DWMWA_EXCLUDED_FROM_PEEK,
@@ -544,8 +581,10 @@ fn apply_windows_widget_shell(w: &WebviewWindow) {
         //    (GWLP_HWNDPARENT, NOT SetParent child) so Win+D (Show Desktop) never hides
         //    the widget in either pinned or unpinned mode, while preserving full Liquid Glass
         //    blur, dragging, typing, and normal z-order when unpinned.
-        let owner = find_windows_desktop_owner();
-        if owner != 0 && get_long(raw_hwnd, GWLP_HWNDPARENT) != owner {
+        // In Liubai the editor is independent. A hidden desktop-owned editor
+        // can receive foreground activation when Windows shows the desktop.
+        let owner = if liubai { 0 } else { find_windows_desktop_owner() };
+        if (liubai || owner != 0) && get_long(raw_hwnd, GWLP_HWNDPARENT) != owner {
             set_long(raw_hwnd, GWLP_HWNDPARENT, owner);
             changed = true;
         }
@@ -564,14 +603,14 @@ fn apply_windows_widget_shell(w: &WebviewWindow) {
     }
 }
 
-pub fn ensure_widget_shell_behavior(w: &WebviewWindow) {
+pub fn ensure_widget_shell_behavior(w: &WebviewWindow, _liubai: bool) {
     let _ = w.set_skip_taskbar(true);
     #[cfg(target_os = "windows")]
-    apply_windows_widget_shell(w);
+    apply_windows_widget_shell(w, _liubai);
 }
 
-pub fn apply_window_layer(w: &WebviewWindow, layer: &str) {
-    match layer {
+pub fn apply_window_layer(w: &WebviewWindow, prefs: &DesktopPrefs) {
+    match prefs.editor_layer() {
         "top" => {
             let _ = w.set_always_on_bottom(false);
             let _ = w.set_always_on_top(true);
@@ -585,7 +624,7 @@ pub fn apply_window_layer(w: &WebviewWindow, layer: &str) {
             let _ = w.set_always_on_bottom(false);
         }
     }
-    ensure_widget_shell_behavior(w);
+    ensure_widget_shell_behavior(w, prefs.liubai);
 }
 
 #[cfg(target_os = "windows")]
@@ -811,7 +850,7 @@ pub fn apply_widget_window(
     if update_material {
         apply_material(w, prefs.material);
     }
-    apply_window_layer(w, &prefs.window_layer);
+    apply_window_layer(w, prefs);
 
     if !prefs.mini_pill {
         prefs.widget_bounds = Some(target);
@@ -875,6 +914,32 @@ pub fn emit_desktop_state(app: &AppHandle, prefs: &DesktopPrefs) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn liubai_preserves_widget_preferences_and_bounds_layout() {
+        let old = json!({"windowLayer":"bottom","widgetMaterial":"ink"});
+        let mut prefs = DesktopPrefs::from_settings(&old);
+        assert!(!prefs.liubai);
+        assert!(prefs.liubai_compatibility);
+        assert!(prefs.liubai_monitor.is_empty());
+        prefs.liubai_monitor = "screen-a".to_string();
+        prefs.liubai_compatibility = false;
+        assert_eq!(prefs.editor_layer(), "bottom");
+        prefs.liubai = true;
+        assert_eq!(prefs.editor_layer(), "normal");
+        prefs.liubai_layout = [0, 17, 100, 92, 10, 9];
+        let saved = prefs.merge_into_settings("tasks", "Alt+Shift+Q");
+        assert_eq!(saved["windowLayer"], "bottom");
+        assert_eq!(saved["widgetMaterial"], "ink");
+        let loaded = DesktopPrefs::from_settings(&saved);
+        assert_eq!(loaded.liubai, cfg!(windows));
+        assert!(!loaded.liubai_compatibility);
+        assert_eq!(loaded.liubai_monitor, "screen-a");
+        assert_eq!(loaded.liubai_layout, prefs.liubai_layout);
+        for bad in [json!([]), json!([0,0,0,0,0,101]), json!([-1,0,20,10,40,23])] {
+            assert!(parse_layout(&bad).is_none());
+        }
+    }
 
     #[test]
     fn clamp_bounds_recovers_offscreen_widget_after_monitor_unplug() {

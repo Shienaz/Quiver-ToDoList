@@ -1,5 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod desktop;
+#[cfg(windows)]
+mod instance;
+#[cfg(windows)]
+mod liubai;
 mod obsidian;
 mod storage;
 
@@ -483,6 +487,70 @@ fn schedule_persist_settings(app: &AppHandle) {
     });
 }
 
+fn sync_scene(_app: &AppHandle) {
+    #[cfg(windows)]
+    liubai::sync(_app);
+}
+
+fn in_liubai(app: &AppHandle) -> bool {
+    app.try_state::<Mutex<State>>()
+        .is_some_and(|state| state.lock().is_ok_and(|s| s.prefs.liubai))
+}
+
+fn editor_visible(w: &tauri::WebviewWindow) -> bool {
+    #[cfg(windows)]
+    { liubai::editor_visible(w) }
+    #[cfg(not(windows))]
+    { w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false) }
+}
+
+fn reveal_editor(app: &AppHandle, capture: bool) {
+    let a = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(w) = a.get_webview_window("main") else {return;};
+        let active = in_liubai(&a);
+        desktop::ensure_widget_shell_behavior(&w, active);
+        #[cfg(windows)]
+        if active { liubai::suspend(); }
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+        if active { sync_scene(&a); }
+        if capture { let _ = a.emit_to("main", "capture", ()); }
+    });
+}
+
+fn set_liubai(app: &AppHandle, enabled: bool) -> ResultQ<desktop::DesktopPrefs> {
+    if enabled {
+        #[cfg(windows)]
+        if !liubai::available() {
+            return Err("暂未检测到可用的 Windows 桌面图层，已保留原外观".into());
+        }
+        #[cfg(not(windows))]
+        return Err("留白原型仅支持 Windows".into());
+    }
+    let state = app.state::<Mutex<State>>();
+    let w = app.get_webview_window("main").ok_or("window")?;
+    let prefs = {
+        let mut s = state.lock().map_err(|_| "state")?;
+        s.prefs.liubai = enabled;
+        s.prefs.click_through = false;
+        s.prefs.clone()
+    };
+    if enabled {
+        w.hide()?;
+    }
+    w.set_ignore_cursor_events(false)?;
+    desktop::apply_window_layer(&w, &prefs);
+    sync_scene(app);
+    if !enabled {
+        w.show()?;
+    }
+    schedule_persist_settings(app);
+    desktop::emit_desktop_state(app, &prefs);
+    Ok(prefs)
+}
+
 /// Applies widget geometry/state WITHOUT holding `Mutex<State>` across any Tauri/Win32 window
 /// call (preventing AB-BA / reentrant deadlocks when `SetWindowPos` synchronously fires
 /// `WindowEvent::Resized` / `Moved` / `Focused` on the Windows GUI thread).
@@ -500,9 +568,7 @@ fn apply_widget_bounds_off_lock(
     if let Some(w) = app.get_webview_window("main") {
         desktop::apply_widget_window(&w, &mut prefs, dock_corner, false, apply_material);
         if reveal_and_focus {
-            let _ = w.show();
-            let _ = w.unminimize();
-            let _ = w.set_focus();
+            reveal_editor(app, false);
         }
     }
     let final_prefs = {
@@ -580,7 +646,7 @@ fn perform_state_op(
                     s.prefs.window_layer = if next_top { "top" } else { "normal" }.into();
                     (next_top, s.prefs.clone())
                 };
-                desktop::apply_window_layer(&w, &prefs.window_layer);
+                desktop::apply_window_layer(&w, &prefs);
                 schedule_persist_settings(a);
                 desktop::emit_desktop_state(a, &prefs);
                 Ok(json!(on))
@@ -598,23 +664,40 @@ fn perform_state_op(
                 s.prefs.clone()
             };
             if let Some(w) = a.get_webview_window("main") {
-                desktop::apply_window_layer(&w, &layer);
+                desktop::apply_window_layer(&w, &prefs);
             }
             schedule_persist_settings(a);
             desktop::emit_desktop_state(a, &prefs);
             Ok(prefs.state_json(surface))
         }
+        "setLiubai" => Ok(set_liubai(a, p == "true")?.state_json(surface)),
+        "setLiubaiLayout" | "setLiubaiCompatibility" | "setLiubaiMonitor" => {
+            #[cfg(windows)]
+            if op == "setLiubaiMonitor" && !liubai::known_monitor(p) {
+                return Err("该显示器已断开，请重新选择".into());
+            }
+            let prefs = {
+                let mut s = state.lock().map_err(|_| "state")?;
+                if op == "setLiubaiMonitor" {
+                    s.prefs.liubai_monitor = p.to_owned();
+                } else if op == "setLiubaiCompatibility" {
+                    s.prefs.liubai_compatibility = p.parse::<bool>()?;
+                } else {
+                    s.prefs.liubai_layout = desktop::parse_layout(&serde_json::from_str(p)?).ok_or("invalid layout")?;
+                }
+                s.prefs.clone()
+            };
+            sync_scene(a);
+            schedule_persist_settings(a);
+            desktop::emit_desktop_state(a, &prefs);
+            Ok(prefs.state_json(surface))
+        }
         "desktopState" => {
-            let s = state.lock().map_err(|_| "state")?;
-            Ok(s.prefs.state_json(surface))
+            let prefs = state.lock().map_err(|_| "state")?.prefs.clone();
+            Ok(prefs.state_json(surface))
         }
         "focusWidget" => {
-            if let Some(w) = a.get_webview_window("main") {
-                desktop::ensure_widget_shell_behavior(&w);
-                let _ = w.show();
-                let _ = w.unminimize();
-                let _ = w.set_focus();
-            }
+            reveal_editor(a, false);
             Ok(Value::Null)
         }
         "openSettings" => {
@@ -686,7 +769,7 @@ fn perform_state_op(
             };
             if let Some(w) = a.get_webview_window("main") {
                 let _ = w.set_ignore_cursor_events(enabled);
-                desktop::ensure_widget_shell_behavior(&w);
+                desktop::ensure_widget_shell_behavior(&w, in_liubai(w.app_handle()));
             }
             desktop::emit_desktop_state(a, &prefs);
             Ok(prefs.state_json(surface))
@@ -698,6 +781,7 @@ fn perform_state_op(
                 s.prefs.privacy_blur = enabled;
                 s.prefs.clone()
             };
+            sync_scene(a);
             schedule_persist_settings(a);
             desktop::emit_desktop_state(a, &prefs);
             Ok(prefs.state_json(surface))
@@ -751,6 +835,9 @@ fn perform_state_op(
                 schedule_persist_settings(a);
             }
             w.hide()?;
+            if target_label == "main" {
+                sync_scene(a);
+            }
             Ok(Value::Null)
         }
         "setTrayStatus" => {
@@ -800,6 +887,23 @@ fn notify_reminder(app: AppHandle, body: String, title: Option<String>) -> Resul
 }
 
 #[tauri::command]
+fn liubai_frame(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
+    if window.label() != "main" || !in_liubai(&app) {
+        return Ok(());
+    }
+    let tauri::ipc::InvokeBody::Raw(_bytes) = request.body() else {
+        return Err("expected pixels".into());
+    };
+    #[cfg(windows)]
+    liubai::present(&app, _bytes)?;
+    Ok(())
+}
+
+#[tauri::command]
 async fn local(
     app: AppHandle,
     window: tauri::WebviewWindow,
@@ -815,6 +919,10 @@ async fn local(
             | "configure"
             | "pin"
             | "desktopState"
+            | "setLiubai"
+            | "setLiubaiLayout"
+            | "setLiubaiCompatibility"
+            | "setLiubaiMonitor"
             | "focusWidget"
             | "openSettings"
             | "setMiniPill"
@@ -846,8 +954,9 @@ async fn local(
 
 fn show(a: &AppHandle, toggle: bool) {
     if let Some(w) = a.get_webview_window("main") {
-        if toggle && w.is_visible().unwrap_or(false) {
+        if toggle && editor_visible(&w) {
             let _ = w.hide();
+            sync_scene(a);
         } else {
             let needs_restore = {
                 let state = a.state::<Mutex<State>>();
@@ -865,11 +974,7 @@ fn show(a: &AppHandle, toggle: bool) {
                 let state = a.state::<Mutex<State>>();
                 let _ = apply_widget_bounds_off_lock(a, state.inner(), None, false, false);
             }
-            desktop::ensure_widget_shell_behavior(&w);
-            let _ = w.show();
-            let _ = w.unminimize();
-            let _ = w.set_focus();
-            let _ = a.emit_to("main", "capture", ());
+            reveal_editor(a, true);
         }
     }
 }
@@ -909,6 +1014,11 @@ fn main() {
         return;
     }
 
+    let context = tauri::generate_context!();
+    #[cfg(windows)]
+    let Some(instance_event) = instance::acquire(&context.config().identifier)
+        .expect("register Quiver desktop instance") else { return; };
+
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .plugin(
@@ -921,6 +1031,10 @@ fn main() {
                     if label.eq_ignore_ascii_case("alt+shift+KeyL")
                         || label.eq_ignore_ascii_case("alt+shift+l")
                     {
+                        if in_liubai(app) {
+                            show(app, true);
+                            return;
+                        }
                         let prefs = {
                             let state = app.state::<Mutex<State>>();
                             let Ok(mut s) = state.lock() else {
@@ -931,7 +1045,7 @@ fn main() {
                         };
                         if let Some(w) = app.get_webview_window("main") {
                             let _ = w.set_ignore_cursor_events(prefs.click_through);
-                            desktop::ensure_widget_shell_behavior(&w);
+                            desktop::ensure_widget_shell_behavior(&w, in_liubai(w.app_handle()));
                             if !prefs.click_through {
                                 let _ = w.show();
                                 let _ = w.set_focus();
@@ -944,7 +1058,7 @@ fn main() {
                 })
                 .build(),
         )
-        .setup(|app| {
+        .setup(move |app| {
             let a = app.handle();
             let cfg = config(a)?;
             let settings: Value = if cfg.exists() {
@@ -958,31 +1072,48 @@ fn main() {
                 .unwrap_or(a.path().home_dir()?.join("QuiverTasks"));
             let key = settings["shortcut"].as_str().unwrap_or("Alt+Shift+Q");
             let mut prefs = desktop::DesktopPrefs::from_settings(&settings);
+            #[cfg(windows)]
+            if prefs.liubai && !liubai::available() {
+                prefs.liubai = false;
+            }
             if let Some(w) = a.get_webview_window("main") {
                 desktop::apply_widget_window(&w, &mut prefs, None, true, true);
+                if !prefs.liubai {
+                    w.show()?;
+                }
             }
             if let Err(e) = a.global_shortcut().register(key) {
                 eprintln!("{e}")
             }
             let _ = a.global_shortcut().register("Alt+Shift+L");
             a.manage(Mutex::new(setup_state(a, root, key.into(), prefs)?));
+            #[cfg(windows)]
+            instance::listen(a.clone(), instance_event);
             let heartbeat = a.clone();
             std::thread::spawn(move || loop {
-                std::thread::sleep(std::time::Duration::from_secs(30));
+                for _ in 0..3 {
+                    std::thread::sleep(std::time::Duration::from_secs(10));
+                    if in_liubai(&heartbeat) {
+                        sync_scene(&heartbeat);
+                        let _ = heartbeat.emit_to("main", "liubai-tick", ());
+                    }
+                }
                 let _ = heartbeat.emit_to("main", "reminder-tick", ());
             });
-            let display = MenuItem::with_id(a, "show", "显示桌面挂件", true, None::<&str>)?;
+            let display = MenuItem::with_id(a, "show", "打开 Quiver", true, None::<&str>)?;
+            #[cfg(windows)]
+            let canvas = MenuItem::with_id(a, "liubai", "切换留白桌面 / 挂件", true, None::<&str>)?;
             let pill = MenuItem::with_id(a, "toggle_pill", "切换极简胶囊条", true, None::<&str>)?;
             let bottom = MenuItem::with_id(a, "toggle_bottom", "切换始终置于最底端", true, None::<&str>)?;
             let ink = MenuItem::with_id(a, "toggle_ink", "切换文字反色（白字/深字）", true, None::<&str>)?;
             let open_cfg = MenuItem::with_id(a, "open_settings", "打开设置", true, None::<&str>)?;
-            let unlock = MenuItem::with_id(a, "toggle_lock", "切换防误触穿透 (Alt+Shift+L)", true, None::<&str>)?;
+            let unlock = MenuItem::with_id(a, "toggle_lock", "切换穿透 / 留白编辑 (Alt+Shift+L)", true, None::<&str>)?;
             let reset_pos = MenuItem::with_id(a, "reset_pos", "重置挂件到主屏右上角", true, None::<&str>)?;
-            let hide = MenuItem::with_id(a, "hide", "隐藏挂件", true, None::<&str>)?;
+            let hide = MenuItem::with_id(a, "hide", "收起编辑窗口", true, None::<&str>)?;
             let quit = MenuItem::with_id(a, "quit", "退出", true, None::<&str>)?;
             let menu = Menu::with_items(
                 a,
-                &[&display, &pill, &bottom, &ink, &open_cfg, &unlock, &reset_pos, &hide, &quit],
+                &[&display, #[cfg(windows)] &canvas, &pill, &bottom, &ink, &open_cfg, &unlock, &reset_pos, &hide, &quit],
             )?;
             TrayIconBuilder::with_id("main-tray")
                 .icon(a.default_window_icon().unwrap().clone())
@@ -992,6 +1123,11 @@ fn main() {
                 .on_menu_event(|a, e| match e.id.as_ref() {
                     "quit" => a.exit(0),
                     "show" => show(a, false),
+                    "liubai" => {
+                        if let Err(err) = set_liubai(a, !in_liubai(a)) {
+                            let _ = a.notification().builder().title("Quiver").body(err.to_string()).show();
+                        }
+                    }
                     "toggle_pill" => {
                         let cur_bounds = a
                             .get_webview_window("main")
@@ -1024,7 +1160,7 @@ fn main() {
                             s.prefs.clone()
                         };
                         if let Some(w) = a.get_webview_window("main") {
-                            desktop::apply_window_layer(&w, &prefs.window_layer);
+                            desktop::apply_window_layer(&w, &prefs);
                         }
                         schedule_persist_settings(a);
                         desktop::emit_desktop_state(a, &prefs);
@@ -1052,6 +1188,10 @@ fn main() {
                         });
                     }
                     "toggle_lock" => {
+                        if in_liubai(a) {
+                            show(a, true);
+                            return;
+                        }
                         let prefs = {
                             let state = a.state::<Mutex<State>>();
                             let Ok(mut s) = state.lock() else {
@@ -1062,7 +1202,7 @@ fn main() {
                         };
                         if let Some(w) = a.get_webview_window("main") {
                             let _ = w.set_ignore_cursor_events(prefs.click_through);
-                            desktop::ensure_widget_shell_behavior(&w);
+                            desktop::ensure_widget_shell_behavior(&w, in_liubai(w.app_handle()));
                             if !prefs.click_through {
                                 let _ = w.show();
                                 let _ = w.set_focus();
@@ -1091,6 +1231,7 @@ fn main() {
                     "hide" => {
                         if let Some(w) = a.get_webview_window("main") {
                             let _ = w.hide();
+                            sync_scene(a);
                         }
                     }
                     _ => {}
@@ -1125,6 +1266,7 @@ fn main() {
                     }
                     schedule_persist_settings(w.app_handle());
                     let _ = w.hide();
+                    sync_scene(w.app_handle());
                 }
             }
             tauri::WindowEvent::Moved(pos) => {
@@ -1145,6 +1287,9 @@ fn main() {
                 if w.label() != "main" || desktop::is_applying_widget_bounds() {
                     return;
                 }
+                if in_liubai(w.app_handle()) {
+                    sync_scene(w.app_handle());
+                }
                 if size.width < 260 || size.height < 260 {
                     return;
                 }
@@ -1160,19 +1305,25 @@ fn main() {
             tauri::WindowEvent::Focused(true) => {
                 if w.label() == "main" && !desktop::is_applying_widget_bounds() {
                     if let Some(web) = w.app_handle().get_webview_window("main") {
-                        desktop::ensure_widget_shell_behavior(&web);
+                        desktop::ensure_widget_shell_behavior(&web, in_liubai(w.app_handle()));
+                        if in_liubai(w.app_handle()) {
+                            sync_scene(w.app_handle());
+                        }
                     }
                 }
             }
             tauri::WindowEvent::Focused(false) => {
                 if w.label() == "main" && !desktop::is_applying_widget_bounds() {
                     schedule_persist_settings(w.app_handle());
+                    if in_liubai(w.app_handle()) {
+                        sync_scene(w.app_handle());
+                    }
                 }
             }
             _ => {}
         })
-        .invoke_handler(tauri::generate_handler![local, pick_folder, pick_file, notify_reminder])
-        .run(tauri::generate_context!())
+        .invoke_handler(tauri::generate_handler![local, liubai_frame, pick_folder, pick_file, notify_reminder])
+        .run(context)
         .expect("Quiver startup")
 }
 

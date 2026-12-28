@@ -25,7 +25,7 @@ import {
 } from "@quiver/core";
 import { reminderLabel, reminderSettings } from "./planning";
 import { buildScanPreviewPanel, buildSourceFormFields } from "./obsidian";
-import { btn, el } from "./desktop-shared";
+import { btn, el, liubaiScreen } from "./desktop-shared";
 import "./desktop-settings.css";
 
 export function mountDesktopSettings(
@@ -85,7 +85,9 @@ export function mountDesktopSettings(
     // Opacity updates echo back through both IPC and events. Keep the slider
     // mounted during a drag, and don't reset the scroll position on each tick.
     if ((Object.keys(winState) as (keyof DesktopWindowState)[]).every(
-      (k) => k === "glassOpacity" || winState[k] === previous[k],
+      (k) => k === "glassOpacity" || winState[k] === previous[k] ||
+        (k === "liubaiLayout" && String(winState[k]) === String(previous[k])) ||
+        (k === "liubaiScreens" && JSON.stringify(winState[k]) === JSON.stringify(previous[k])),
     )) {
       const range = shell.querySelector<HTMLInputElement>('input[type="range"]');
       const value = shell.querySelector(".cfg-range-head strong");
@@ -128,7 +130,133 @@ export function mountDesktopSettings(
   }
 
   // ---- Section 1: Appearance & Docking ----
+  function renderLiubaiSettings(body: HTMLElement) {
+    if (!winState.liubaiAvailable || !desktop.setLiubai || !desktop.setLiubaiLayout) return;
+    const group = el("section", "", "cfg-group");
+    const modes = el("div", "", "cfg-seg");
+    for (const enabled of [false, true]) {
+      const b = btn(enabled ? "留白桌面" : "桌面挂件", async () => {
+        if (!!winState.liubai === enabled) return;
+        try { applyState(await desktop.setLiubai!(enabled)); }
+        catch (e) { notify(String(e)); }
+      });
+      b.setAttribute("aria-pressed", String(!!winState.liubai === enabled));
+      modes.append(b);
+    }
+    group.append(el("h3", "桌面模式"), modes);
+    body.append(group);
+    if (!winState.liubai) {
+      group.append(el("small", "留白在选定的显示器上显示文字，保留原壁纸和桌面操作。"));
+      return;
+    }
+
+    const current = liubaiScreen(winState);
+    if (desktop.setLiubaiMonitor && current) {
+      const row = el("label", "显示器", "cfg-screen");
+      const select = el("select");
+      select.setAttribute("aria-label", "留白显示器");
+      select.append(new Option("跟随主屏", ""));
+      for (const screen of winState.liubaiScreens ?? []) {
+        select.append(new Option(screen.label, screen.id));
+      }
+      const preferred = winState.liubaiMonitor ?? "";
+      if (preferred && preferred !== current.id) {
+        const offline = new Option("已断开 · 暂用主屏", preferred);
+        offline.disabled = true;
+        select.append(offline);
+      }
+      select.value = preferred;
+      select.onchange = async () => {
+        select.disabled = true;
+        try {
+          applyState(await desktop.setLiubaiMonitor!(select.value));
+          shell.querySelector<HTMLSelectElement>(".cfg-screen select")?.focus({ preventScroll: true });
+        } catch (e) {
+          select.value = preferred;
+          notify(String(e));
+          applyState(await desktop.getState());
+        } finally {
+          select.disabled = false;
+        }
+      };
+      row.append(select);
+      group.append(row);
+      if (preferred && preferred !== current.id) {
+        group.append(el("small", "所选显示器重新连接后，留白会自动移回。"));
+      }
+    }
+    const xy = [...winState.liubaiLayout!];
+    if (desktop.setLiubaiCompatibility) {
+      const layers = el("div", "", "cfg-seg");
+      for (const enabled of [true, false]) {
+        const choice = btn(enabled ? "兼容显示" : "图标下方", async () => {
+          try { applyState(await desktop.setLiubaiCompatibility!(enabled)); }
+          catch (e) { notify(String(e)); }
+        });
+        choice.setAttribute("aria-pressed", String(winState.liubaiCompatibility === enabled));
+        layers.append(choice);
+      }
+      group.append(layers, el("small", winState.liubaiCompatibility
+        ? "文字位于桌面图标上方，鼠标可以穿透。按 Win + D 查看。"
+        : "文字嵌入图标下方。若按 Win + D 后看不到，请切换到兼容显示。"));
+    }
+    const stage = el("div", "", "cfg-scene");
+    if (current) stage.style.aspectRatio = current.width + " / " + current.height;
+    stage.setAttribute("aria-label", "留白布局预览");
+    async function save(positions: number[]) {
+      try { applyState(await desktop.setLiubaiLayout!(positions)); }
+      catch (e) { notify(String(e)); }
+    }
+    for (const [i, label] of ["时钟", "待办", "项目"].entries()) {
+      if (winState.privacyBlur && i !== 0) continue;
+      const marker = btn(label, () => {}, "cfg-scene-item");
+      marker.dataset.tile = String(i);
+      marker.setAttribute("aria-label", label + "位置，方向键移动");
+      const n = i * 2;
+      function position(x: number, y: number) {
+        const clamp = (v: number) => Math.max(0, Math.min(100, Math.round(v)));
+        xy[n] = clamp(x);
+        xy[n + 1] = clamp(y);
+        marker.style.left = xy[n] + "%";
+        marker.style.top = xy[n + 1] + "%";
+        marker.style.transform = "translate(-" + xy[n] + "%,-" + xy[n+1] + "%)";
+      }
+      position(xy[n], xy[n+1]);
+      marker.onpointerdown = (ev) => {
+        if (ev.button !== 0) return;
+        const x = xy[n], y = xy[n+1];
+        marker.setPointerCapture(ev.pointerId);
+        marker.onpointermove = (e) => position(
+          x + 100 * (e.clientX - ev.clientX) / (stage.clientWidth - marker.offsetWidth),
+          y + 100 * (e.clientY - ev.clientY) / (stage.clientHeight - marker.offsetHeight),
+        );
+        marker.onlostpointercapture = () => { marker.onpointermove = null; void save(xy); };
+      };
+      marker.onkeydown = (e) => {
+        const dx = Number(e.key === "ArrowRight") - Number(e.key === "ArrowLeft");
+        const dy = Number(e.key === "ArrowDown") - Number(e.key === "ArrowUp");
+        if (!dx && !dy) return;
+        e.preventDefault();
+        position(xy[n] + dx * 2, xy[n+1] + dy * 2);
+        void save(xy).then(() => shell.querySelector<HTMLButtonElement>('[data-tile="' + i + '"]')?.focus({ preventScroll: true }));
+      };
+      stage.append(marker);
+    }
+    const actions = el("div", "", "cfg-seg");
+    actions.append(
+      btn("默认布局", () => save([94, 8, 95, 57, 14, 92])),
+      btn("沿右侧排列", () => save([94, 5, 95, 51, 96, 95])),
+      btn(winState.privacyBlur ? "恢复内容" : "仅显示时钟", async () => {
+        applyState(await desktop.setPrivacyBlur(!winState.privacyBlur));
+      }),
+    );
+    group.append(stage, actions,
+      el("small", "拖动文字调整位置。Alt + Shift + L 打开编辑器时留白会暂时隐藏，按 Esc 返回桌面。"),
+      el("small", "留白沿用下方文字颜色。挂件外观仅用于编辑器，隐私模式下桌面只保留时钟。"));
+  }
+
   function renderAppearance(body: HTMLElement) {
+    renderLiubaiSettings(body);
     const glassGroup = el("section", "", "cfg-group");
     glassGroup.append(el("h3", "挂件外观"));
     const materialRow = el("div", "", "cfg-materials");
@@ -260,7 +388,8 @@ export function mountDesktopSettings(
       notify(winState.clickThrough ? "已锁定穿透 · Alt+Shift+L 可恢复" : "已解除穿透锁定");
     });
     lockBtn.setAttribute("aria-pressed", String(winState.clickThrough));
-    modeRow.append(pillBtn, blurBtn, lockBtn);
+    modeRow.append(pillBtn, blurBtn);
+    if (!winState.liubai) modeRow.append(lockBtn);
 
     const resetBtn = btn("重置挂件到主屏右上角", async () => {
       applyState(await desktop.resetPosition());
@@ -764,7 +893,7 @@ export function mountDesktopSettings(
     const titleRow = el("div", "", "cfg-title-row");
     titleRow.append(
       el("strong", "Quiver · 设置"),
-      btn("回到桌面挂件", () => void desktop.focusWidget()),
+      btn(winState.liubai ? "打开编辑器" : "回到桌面挂件", () => void desktop.focusWidget()),
     );
 
     const tabs = el("nav", "", "cfg-tabs");
