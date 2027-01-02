@@ -39,6 +39,10 @@ orca plugin update shienaz.quiver-todo
 
 The plugin and desktop app default to `~/QuiverTasks`. Choose a dedicated data folder in Settings. Exported Markdown includes the full JSON snapshot (including deleted tasks and workspace paths).
 
+## 0.3.5 · 条件写入
+
+移除通用分片写入和无条件更新。更新必须同时匹配原始修订号和内容哈希。旧的面板与新版 Worker 需一起更新。独立 MCP 服务由宿主单独配置，插件权限不变。
+
 ## 0.3.4 · 本地 CLI 与共享数据校验
 
 共享数据层升级校验依赖，保留周期任务原有配置和任务修订号。独立 [Quiver CLI](https://github.com/Shienaz/Quiver-ToDoList/releases/tag/v0.3.4) 支持按项目查询、标准输入、请求去重和进度追加，需单独安装。Orca 插件权限保持不变。
