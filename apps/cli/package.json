@@ -1,8 +1,14 @@
 {
   "name": "@quiver/cli",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "private": true,
   "type": "module",
+  "exports": {
+    "./commands": "./src/commands.ts",
+    "./args": "./src/args.ts",
+    "./scope": "./src/scope.ts",
+    "./snapshot": "./src/snapshot.ts"
+  },
   "bin": {
     "quiver": "./dist/quiver.cjs"
   },

@@ -30,7 +30,7 @@ import type { OrcaWorkerApi } from "orca/worker";
 function validateExpect(raw: unknown): WriteExpectation {
   if (!raw || typeof raw !== "object") throw Error("invalid expect");
   const obj = raw as Record<string, unknown>;
-  if (obj.mode === "create" || obj.mode === "unconditional") {
+  if (obj.mode === "create") {
     return { mode: obj.mode, checkProject: obj.checkProject === true };
   }
   if (obj.mode === "update") {
@@ -41,11 +41,13 @@ function validateExpect(raw: unknown): WriteExpectation {
     ) {
       throw Error("invalid revision");
     }
+    if (typeof obj.hash !== "string" || !/^[a-f0-9]{64}$/.test(obj.hash))
+      throw Error("invalid hash");
     return {
       mode: "update",
       checkProject: obj.checkProject === true,
       revision: obj.revision,
-      hash: typeof obj.hash === "string" ? obj.hash : undefined,
+      hash: obj.hash,
       baseDeletedAt:
         typeof obj.baseDeletedAt === "string" || obj.baseDeletedAt === null
           ? obj.baseDeletedAt
@@ -644,13 +646,6 @@ export default function activate(orca: OrcaWorkerApi) {
       )
         throw Error("invalid shard");
       if (op === "read") return fs.read(path);
-      if (op === "write") {
-        JSON.parse(value);
-        await fs.write(path, value);
-        invalidateSnapshot();
-        scheduleStatusBar();
-        return null;
-      }
       if (op === "conditionalWrite") {
         JSON.parse(value);
         const res = await fs.conditionalWrite(

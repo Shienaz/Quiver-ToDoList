@@ -96,15 +96,7 @@ const mockConditionalHelper = () => {
     const cur = db[path] ?? null;
     const nextObj = JSON.parse(value);
     const nextHash = sha(value);
-    if (expect.mode === "unconditional") {
-      db[path] = value;
-      return {
-        ok: true,
-        text: value,
-        hash: nextHash,
-        revision: nextObj.revision ?? null,
-      };
-    }
+    if (!["create", "update"].includes(expect.mode)) throw Error("invalid expect mode");
     if (expect.mode === "create") {
       if (cur !== null) {
         const curObj = JSON.parse(cur);
@@ -138,7 +130,7 @@ const mockConditionalHelper = () => {
     const curObj = JSON.parse(cur);
     const curHash = sha(cur);
     const revMatch = curObj.revision === expect.revision;
-    const hashMatch = expect.hash === undefined || curHash === expect.hash;
+    const hashMatch = curHash === expect.hash;
     const delConflict =
       Boolean(curObj.deletedAt) &&
       !expect.baseDeletedAt &&
@@ -233,13 +225,6 @@ const mockConditionalHelper = () => {
                   workspaces[k.slice("workspaces/".length)] = v;
               }
               return { meta: db["meta.json"] ?? null, items, workspaces };
-            }
-            if (op === "write") {
-              if (window.fail && path.startsWith("items/"))
-                throw Error("test write failed");
-              db[path] = value;
-              saveDb();
-              return null;
             }
             if (op === "conditionalWrite") {
               if (window.fail && path.startsWith("items/"))
@@ -701,7 +686,6 @@ const mockConditionalHelper = () => {
               if (window.failRead) throw Error("test read failed");
               return db[path] ?? null;
             }
-            if (op === "write") db[path] = value;
             if (op === "conditionalWrite") {
               return window.__condWrite(db, path, value, expect);
             }

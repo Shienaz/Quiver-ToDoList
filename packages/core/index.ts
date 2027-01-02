@@ -25,11 +25,10 @@ export type WriteExpectation = { checkProject?: boolean } & (
   | {
       mode: "update";
       revision: number;
-      hash?: string;
+      hash: string;
       baseDeletedAt?: string | null;
       allowDeleted?: boolean;
     }
-  | { mode: "unconditional" }
 );
 
 export type WriteRejectReason =
@@ -56,7 +55,6 @@ export interface StorageAdapter {
   list(dir: string): Promise<string[]>;
   read(path: string): Promise<string | null>;
   readAll?(): Promise<ShardBundle>;
-  write(path: string, text: string): Promise<void>;
   conditionalWrite(
     path: string,
     text: string,
@@ -342,14 +340,8 @@ export function evaluateCondition(
   }
   const nextHash = sha256Hex(nextText);
 
-  if (expect.mode === "unconditional") {
-    return {
-      ok: true,
-      text: nextText,
-      hash: nextHash,
-      revision: nextParsed.revision,
-    };
-  }
+  if (expect.mode !== "create" && expect.mode !== "update")
+    throw Error("invalid expect mode");
 
   if (expect.mode === "create") {
     if (currentText !== null) {
@@ -397,7 +389,7 @@ export function evaluateCondition(
   }
 
   const revMatch = currentParsed.revision === expect.revision;
-  const hashMatch = expect.hash === undefined || currentHash === expect.hash;
+  const hashMatch = currentHash === expect.hash;
   const deletedChangedToDeleted =
     currentParsed.deletedAt !== null &&
     (expect.baseDeletedAt !== currentParsed.deletedAt ||
@@ -803,7 +795,7 @@ export class Store {
       expect = {
         mode: "update",
         revision: rev,
-        hash: known?.hash,
+        hash: known.hash,
         baseDeletedAt: known?.deletedAt ?? null,
         allowDeleted: false,
       };
@@ -1163,6 +1155,7 @@ export class Store {
         : input,
     );
     const metaHash = this.metaHashes.get(current.meta);
+    if (!metaHash) throw Error("缺少原始元数据版本，请重新加载");
     const report: MergeReport = {
       applied: [],
       skipped: [],

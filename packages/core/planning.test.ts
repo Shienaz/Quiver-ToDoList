@@ -211,9 +211,10 @@ test("single device, parallel claims and coalesced late reminders", async () => 
   const w = { ...space("archived"), archivedAt: start.toISOString() };
   await many.create(w);
   const archived = { ...job(), workspaceId: w.id };
-  await many.fs.write(
+  await many.fs.conditionalWrite(
     "items/" + archived.id + ".json",
     JSON.stringify(archived),
+    { mode: "create" },
   );
   assert.equal(await deliverReminders(many, here, send, plus(2880)), 2);
   assert.equal(calls, 2);

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Quiver 任务规划"
+  short_description: "将工作目标拆成可验收的任务，先查重再按用户授权逐项写入"
+  default_prompt: "用 $quiver-plan 把当前目标拆成待办，核对已有任务，先给我看计划。"

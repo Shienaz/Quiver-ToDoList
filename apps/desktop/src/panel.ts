@@ -140,7 +140,6 @@ const bridge: HostBridge = {
     list: (p) => call("list", p),
     read: (p) => call("read", p),
     readAll: () => call<ShardBundle>("readAll"),
-    write: (p, v) => call("write", p, v),
     conditionalWrite: (p, v, expect) =>
       call<ConditionalWriteResult>("conditionalWrite", p, v, expect),
     remove: (p, hash) => call("remove", p, hash),

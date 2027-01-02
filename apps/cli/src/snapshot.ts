@@ -16,7 +16,8 @@ const conflict = ".sync-conflict-";
 
 export function creationKey(project: string | null, request: Request) {
   const id = request.flags["request-id"];
-  return id && sha256Hex(JSON.stringify(["quiver-cli", project, id]));
+  const source = request.source === "mcp" ? "quiver-mcp" : "quiver-cli";
+  return id && sha256Hex(JSON.stringify([source, project, id]));
 }
 
 function selectConflicts(files: string[], selected: Record<string, string>) {
@@ -34,9 +35,10 @@ export async function readScope(
   adapter: NodeFsAdapter,
   store: Store,
   request: Request,
+  binding?: { projectId: string; signal: AbortSignal },
 ) {
   const { command, flags, arg } = request;
-  const pin = process.env.QUIVER_PROJECT_ID;
+  const pin = binding?.projectId ?? process.env.QUIVER_PROJECT_ID;
   const bundle: ShardBundle = {
     meta: await adapter.readExisting("meta.json"),
     workspaces: {},
@@ -102,6 +104,7 @@ export async function readScope(
         !name.includes(conflict) && (!target || name === target + ".json"),
     );
     for (let i = 0; i < names.length; i += 12) {
+      binding?.signal.throwIfAborted();
       await Promise.all(
         names.slice(i, i + 12).map(async (name) => {
           let raw: string, item;
@@ -150,6 +153,7 @@ export async function readScope(
     }
     selectConflicts(files, bundle.items);
   }
+  binding?.signal.throwIfAborted();
   const data = await store.loadSnapshot(bundle);
   if (store.conflicts.length)
     warnings.add("所选范围存在同步冲突，仅读取主副本");

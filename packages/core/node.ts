@@ -22,10 +22,13 @@ import {
   sleep,
   isTransientFsError,
 } from "./file-lock";
+export { withFileLock } from "./file-lock";
 
 export interface NodeFsOptions {
   lockTimeoutMs?: number;
   staleLockMs?: number;
+  /** Recheck a cancellable host operation while the write locks are held. */
+  beforePublish?: () => void;
 }
 
 // CLI discovery must not create missing directories or follow shard symlinks.
@@ -70,6 +73,7 @@ export class NodeFsAdapter implements StorageAdapter {
   private own = new Map<string, string>();
   private lockTimeoutMs: number;
   private staleLockMs: number;
+  private beforePublish?: () => void;
 
   constructor(
     private root: string,
@@ -77,6 +81,7 @@ export class NodeFsAdapter implements StorageAdapter {
   ) {
     if (!isAbsolute(root)) throw Error("需要绝对路径");
     this.root = canonicalRoot(root);
+    this.beforePublish = options?.beforePublish;
     this.lockTimeoutMs =
       options?.lockTimeoutMs ??
       (Number(process.env.QUIVER_LOCK_TIMEOUT_MS) || 5000);
@@ -125,6 +130,7 @@ export class NodeFsAdapter implements StorageAdapter {
       for (let i = 0; ; i++) {
         try {
           await check();
+          this.beforePublish?.();
           await fs.rename(tmp, file);
           renamed = true;
           break;

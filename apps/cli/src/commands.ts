@@ -29,7 +29,7 @@ const taskLine = (t: Task, spaces: Space[]) =>
     .filter(Boolean)
     .join("  ");
 
-function summary(t: Task, spaces: Space[]) {
+export function summary(t: Task, spaces: Space[]) {
   return {
     id: t.id,
     shortCode: displayShortCode(t, spaces),
@@ -60,7 +60,7 @@ function findTask(tasks: Task[], spaces: Space[], ref: string) {
   return found[0];
 }
 
-function resume(w: Space, data: Data) {
+export function resume(w: Space, data: Data) {
   const context = w.recentContext;
   const step = resolveNextStep(w, data.items, data.workspaces);
   const next =
@@ -107,7 +107,7 @@ function draft(request: Request, data: Data, projectId: string | null) {
   const result = Item.safeParse({
     ...capture(request.arg, projectId),
     shortCode: nextShortCode(data.items, data.workspaces, projectId),
-    lastModifiedBy: "cli",
+    lastModifiedBy: request.source ?? "cli",
     priority: v.priority ?? "medium",
     dueAt: v.due ?? null,
     notes: v.notes ?? "",
@@ -120,7 +120,37 @@ function draft(request: Request, data: Data, projectId: string | null) {
   return result.data;
 }
 
-async function runScoped(
+export function selectTasks(
+  tasks: Task[],
+  spaces: Space[],
+  command: "today" | "task list" | "search",
+  keyword: string,
+  includeNotes: boolean,
+) {
+  const today = localDayFromIso(new Date().toISOString());
+  const query = keyword.toLowerCase();
+  const selected = tasks.filter((t) => {
+    if (command === "search") {
+      const fields = [t.title, displayShortCode(t, spaces), t.id];
+      if (includeNotes) fields.push(t.notes);
+      return fields.some((s) => s.toLowerCase().includes(query));
+    }
+    if (t.status === "done") return false;
+    return (
+      command !== "today" || (!!t.dueAt && localDayFromIso(t.dueAt) <= today)
+    );
+  });
+  const due = (t: Task) => (t.dueAt ? localDayFromIso(t.dueAt) : "9999-12-31");
+  selected.sort(
+    (a, b) =>
+      due(a).localeCompare(due(b)) ||
+      a.sortOrder - b.sortOrder ||
+      a.id.localeCompare(b.id),
+  );
+  return { selected, today };
+}
+
+export async function runScoped(
   request: Request,
   store: Store,
   snapshot: Awaited<ReturnType<typeof readScope>>,
@@ -149,26 +179,7 @@ async function runScoped(
     (t) => t.workspaceId === id && !t.deletedAt && t.status !== "archived",
   );
   if (command === "today" || command === "task list" || command === "search") {
-    const today = localDayFromIso(new Date().toISOString());
-    const keyword = arg?.toLowerCase();
-    const selected = tasks.filter((t) => {
-      if (command === "search")
-        return [t.title, t.notes, displayShortCode(t, spaces), t.id].some((s) =>
-          s.toLowerCase().includes(keyword),
-        );
-      if (t.status === "done") return false;
-      return (
-        command !== "today" || (!!t.dueAt && localDayFromIso(t.dueAt) <= today)
-      );
-    });
-    const due = (t: Task) =>
-      t.dueAt ? localDayFromIso(t.dueAt) : "9999-12-31";
-    selected.sort(
-      (a, b) =>
-        due(a).localeCompare(due(b)) ||
-        a.sortOrder - b.sortOrder ||
-        a.id.localeCompare(b.id),
-    );
+    const { selected, today } = selectTasks(tasks, spaces, command, arg, true);
     return {
       data: {
         project,

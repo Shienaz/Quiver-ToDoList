@@ -13,6 +13,10 @@ target/
 src-tauri/target/
 
 # Env & secrets
+# Local Codex grant and installed copies. Skill sources live under skills/.
+/.codex/config.toml
+/.agents/skills/quiver-plan/
+/.agents/skills/quiver-resume/
 .env
 .env.*
 !.env.example

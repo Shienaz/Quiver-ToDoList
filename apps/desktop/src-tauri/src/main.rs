@@ -16,8 +16,10 @@ use std::{
 };
 #[cfg(not(target_os = "windows"))]
 use std::process::{Command, Stdio};
+#[cfg(test)]
+use storage::atomic_with_lock;
 use storage::{
-    atomic_with_lock, conditional_write, read_text_retry, remove_with_lock, shard, LockConfig,
+    conditional_write, read_text_retry, remove_with_lock, shard, LockConfig,
     ResultQ,
 };
 use tauri::{
@@ -451,11 +453,6 @@ fn perform_file_op(
             Some(text) => Ok(json!(text)),
             None => Ok(Value::Null),
         },
-        "write" => {
-            serde_json::from_str::<Value>(v)?;
-            atomic_with_lock(&file, v, cfg)?;
-            Ok(Value::Null)
-        }
         "conditionalWrite" => {
             let exp = expect.ok_or("missing expect")?;
             conditional_write(root, p, v, exp, cfg)
@@ -1325,6 +1322,20 @@ fn main() {
         .invoke_handler(tauri::generate_handler![local, liubai_frame, pick_folder, pick_file, notify_reminder])
         .run(context)
         .expect("Quiver startup")
+}
+
+#[test]
+fn storage_rpc_rejects_unguarded_writes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = "meta.json";
+    let initial = r#"{"revision":1}"#;
+    let next = r#"{"revision":2}"#;
+    let call = |op, data, expect: Option<&Value>| perform_file_op(tmp.path(), op, path, data, expect);
+    assert!(call("conditionalWrite", initial, Some(&json!({"mode":"create"}))).unwrap()["ok"] == true);
+    assert!(call("write", next, None).is_err());
+    assert!(call("conditionalWrite", next, Some(&json!({"mode":"unconditional"}))).is_err());
+    assert!(call("conditionalWrite", next, Some(&json!({"mode":"update","revision":1}))).is_err());
+    assert_eq!(call("read", "", None).unwrap(), initial);
 }
 
 #[test]

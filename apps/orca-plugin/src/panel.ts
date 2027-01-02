@@ -50,7 +50,6 @@ const OrcaHostBridge: HostBridge = {
     list: (p) => rpc("list", p),
     read: (p) => rpc("read", p),
     readAll: () => rpc("readAll"),
-    write: (p, s) => rpc("write", p, s),
     conditionalWrite: (p, s, expect) =>
       rpc<ConditionalWriteResult>("conditionalWrite", p, s, expect),
     remove: (p, hash) => rpc("remove", p, hash),

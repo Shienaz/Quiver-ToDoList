@@ -8,17 +8,20 @@ import {
   writeFileSync,
   readdirSync,
   existsSync,
+  mkdirSync,
 } from "node:fs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const cli = join(root, "apps", "cli");
+const mcp = process.argv[2] === "mcp";
+const cli = join(root, "apps", mcp ? "mcp" : "cli");
+const bin = mcp ? "quiver-mcp" : "quiver";
 const out = join(cli, "dist");
 const read = (file) => readFileSync(file, "utf8");
 const { version, name, engines } = JSON.parse(read(join(cli, "package.json")));
 const result = await build({
   absWorkingDir: root,
   entryPoints: [join(cli, "src", "main.ts")],
-  outfile: join(out, "quiver.cjs"),
+  outfile: join(out, bin + ".cjs"),
   format: "cjs",
   platform: "node",
   target: "node22",
@@ -60,19 +63,34 @@ writeFileSync(
 );
 copyFileSync(join(root, "LICENSE"), join(out, "LICENSE"));
 copyFileSync(join(cli, "README.md"), join(out, "README.md"));
+const skills = [];
+if (mcp) {
+  for (const name of ["quiver-resume", "quiver-plan"]) {
+    for (const file of ["SKILL.md", "agents/openai.yaml"]) {
+      const path = `skills/${name}/${file}`;
+      mkdirSync(dirname(join(out, path)), { recursive: true });
+      copyFileSync(join(root, path), join(out, path));
+      skills.push(path);
+    }
+  }
+}
 const manifest = {
   name,
   version,
   engines,
   license: "MIT",
   private: true,
-  bin: { quiver: "quiver.cjs" },
-  files: ["quiver.cjs", "THIRD_PARTY_NOTICES.txt", "LICENSE", "README.md"],
+  bin: { [bin]: bin + ".cjs" },
+  files: [
+    bin + ".cjs",
+    "THIRD_PARTY_NOTICES.txt",
+    "LICENSE",
+    "README.md",
+    ...skills,
+  ],
 };
 writeFileSync(
   join(out, "package.json"),
   JSON.stringify(manifest, null, 2) + "\n",
 );
-console.log(
-  "Quiver CLI " + version + " · " + packages.size + " bundled licenses",
-);
+console.log(name + " " + version + " · " + packages.size + " bundled licenses");

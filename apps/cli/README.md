@@ -1,13 +1,13 @@
-# Quiver CLI 0.3.4
+# Quiver CLI 0.3.5
 
 用终端或本机 Agent 查询已有 Quiver 项目、创建任务、追加进度。使用 Node.js 22 或更高版本。CLI 在本机运行，无需启动桌面端和 Orca，无需网络或常驻服务。
 
 ## 安装发布包
 
-从 [GitHub 发布页](https://github.com/Shienaz/Quiver-ToDoList/releases/tag/v0.3.4) 下载 `quiver-cli-0.3.4.tgz` 并按 SHA256SUMS.txt 校验。在下载目录运行以下命令。压缩包已包含运行所需依赖。
+使用本地构建包或从 [GitHub 发布页](https://github.com/Shienaz/Quiver-ToDoList/releases) 选择对应版本，按 SHA256SUMS.txt 校验。压缩包已包含运行所需依赖。
 
 ```powershell
-npm install -g --offline --ignore-scripts ./quiver-cli-0.3.4.tgz
+npm install -g --offline --ignore-scripts ./quiver-cli-0.3.5.tgz
 quiver --version
 quiver project current --json
 ```

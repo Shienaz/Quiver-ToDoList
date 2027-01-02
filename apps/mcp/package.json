@@ -1,0 +1,22 @@
+{
+  "name": "@quiver/mcp",
+  "version": "0.3.5",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "quiver-mcp": "./dist/quiver-mcp.cjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node ../../scripts/bundle-cli.mjs mcp",
+    "test": "pnpm build && tsx --test src/mcp.test.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "@quiver/cli": "workspace:*",
+    "@quiver/core": "workspace:*",
+    "zod": "4.6.7"
+  }
+}

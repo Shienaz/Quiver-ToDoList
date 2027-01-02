@@ -150,7 +150,13 @@ export function parse(argv: string[]) {
     usage("只有写入命令可预览");
   return { command, arg, flags: v };
 }
-export type Request = Extract<ReturnType<typeof parse>, { command: Command }>;
+export type Request = Extract<
+  ReturnType<typeof parse>,
+  { command: Command }
+> & {
+  // Internal caller identity, never parsed from user flags.
+  source?: "mcp";
+};
 
 export async function readInput(request: Request): Promise<Request> {
   const { command, flags } = request;

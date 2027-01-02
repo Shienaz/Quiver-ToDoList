@@ -3,7 +3,41 @@ on: workflow_dispatch
 permissions:
   contents: read
 jobs:
+  preflight:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --global pnpm@12.29.0
+      - run: pnpm install --frozen-lockfile
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install cargo-audit --version 0.23.0 --locked
+      - name: Audit npm and Rust dependencies for all desktop targets
+        shell: bash
+        run: |
+          mkdir -p reports
+          status=0
+          pnpm audit --prod --json > reports/npm-production.json || status=1
+          pnpm audit --json > reports/npm-all.json || status=1
+          cargo audit --file apps/desktop/src-tauri/Cargo.lock --json > reports/rustsec.json || status=1
+          for target in x86_64-pc-windows-msvc x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin
+          do
+            cargo tree --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --target "$target" > "reports/$target.txt" || status=1
+          done
+          exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: quiver-audit-reports
+          path: reports/
+      - run: pnpm typecheck && pnpm test
+      - name: Install and verify both offline packages
+        run: node scripts/check-offline.mjs
   build:
+    needs: preflight
     strategy:
       fail-fast: false
       matrix:

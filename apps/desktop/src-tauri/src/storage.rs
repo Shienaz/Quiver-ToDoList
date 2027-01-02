@@ -320,15 +320,6 @@ pub fn conditional_write(
         return Ok(reject("conflict", None, None, None, "Orca 工作区已绑定"));
     }
     match mode {
-        "unconditional" => {
-            atomic_locked(&file, next_text, &guard, project_guard.as_ref())?;
-            Ok(json!({
-                "ok": true,
-                "text": next_text,
-                "hash": next_hash,
-                "revision": next_rev,
-            }))
-        }
         "create" => {
             if let Some(cur) = current_text.as_deref() {
                 let ch = sha256_hex(cur.as_bytes());
@@ -369,7 +360,7 @@ pub fn conditional_write(
                 .get("revision")
                 .and_then(|v| v.as_u64())
                 .ok_or("invalid revision")?;
-            let exp_hash = expect.get("hash").and_then(|v| v.as_str());
+            let exp_hash = expect.get("hash").and_then(|v| v.as_str()).ok_or("invalid hash")?;
             let base_deleted = expect.get("baseDeletedAt").and_then(|v| v.as_str());
             let allow_deleted = expect
                 .get("allowDeleted")
@@ -377,7 +368,7 @@ pub fn conditional_write(
                 .unwrap_or(false);
 
             let rev_match = cur_rev == exp_rev;
-            let hash_match = exp_hash.map(|h| h == ch).unwrap_or(true);
+            let hash_match = exp_hash == ch;
             let deleted_changed_to_deleted = cur_deleted_at.is_some()
                 && (base_deleted != cur_deleted_at.as_deref()
                     || (next_deleted_at.is_none() && !allow_deleted));

@@ -89,7 +89,7 @@ Quiver declares `storage:own`, `workspace:read` and `notifications:show` (unchan
 
 ## Local CLI
 
-Download `quiver-cli-0.3.4.tgz` from [the 0.3.4 release](https://github.com/Shienaz/Quiver-ToDoList/releases/tag/v0.3.4), verify its checksum and run `npm install -g --offline --ignore-scripts ./quiver-cli-0.3.4.tgz`. The package includes its runtime dependencies and requires Node.js 22 or newer.
+Download `quiver-cli-0.3.5.tgz` from [the 0.3.5 release](https://github.com/Shienaz/Quiver-ToDoList/releases/tag/v0.3.5), verify its checksum and run `npm install -g --offline --ignore-scripts ./quiver-cli-0.3.5.tgz`. The package includes its runtime dependencies and requires Node.js 22 or newer.
 
 Run the [Quiver CLI](apps/cli/README.md) from this checkout with Node.js 22 or newer. No running GUI or network service is required. Use an existing Quiver data directory.
 
@@ -102,6 +102,14 @@ pnpm --silent quiver task add "Review results" --dry-run
 
 The CLI selects the nearest bound project, or accepts an explicit `--project` name or ID. Use `--inbox` for unassigned tasks. Set `QUIVER_READ_ONLY=1` to preview writes only. For other working directories, build with `pnpm --filter @quiver/cli build` and run `node /path/to/quiver.cjs` from that directory.
 
+## Local MCP and skills (0.3.5)
+
+Download `quiver-mcp-0.3.5.tgz` and `SHA256SUMS.txt` from [the 0.3.5 release](https://github.com/Shienaz/Quiver-ToDoList/releases/tag/v0.3.5). Verify the archive and extract it into a new directory. The `package/` folder contains `quiver-mcp.cjs`, both skills and a setup guide. Run the server with Node.js 22 or newer.
+
+Build the [stdio server](apps/mcp/README.md) with `pnpm --filter @quiver/mcp build`. Each local grant selects one project. The default tools read project context, resume work, list today's tasks and search titles or IDs. Task creation and progress updates each require a separate permission. Use a new grant per client so each can be revoked independently.
+
+The [resume](skills/quiver-resume/SKILL.md) and [planning](skills/quiver-plan/SKILL.md) skills use the same tool permissions. Both ship in the MCP package. Optional reviewed changes require a separate grant and an interactive confirmation form on the client. See [Codex setup and review behavior](apps/mcp/README.md).
+
 ## Monorepo Layout
 
 ```text
@@ -111,12 +119,20 @@ Quiver-ToDoList/
 │   └── ui/            # @quiver/ui   — shared monochrome sidebar, calendar, projects & resume UI
 ├── apps/
 │   ├── cli/           # Local project discovery, task queries and conditional progress updates
+│   ├── mcp/           # Project-scoped stdio server and local grant management
 │   ├── desktop/       # Rust + Tauri v2 desktop app (tray, global shortcut, cross-process storage)
 │   └── orca-plugin/   # Orca sidebar plugin (worker, panel, status bar, commands & keybindings)
+├── skills/            # Project resume and planning workflows
 └── scripts/           # Smoke, concurrency, projects, resume, cross-process race & release scripts
 ```
 
 ## Release Notes
+
+### 0.3.5 · Project-scoped MCP and skills
+
+Connect an MCP client to one local Quiver project with a revocable, read-only grant. The new skills help you resume a project and plan tasks. Optional writes include creating tasks and appending progress. Moving one task to the trash or changing up to ten priorities requires a separate permission and an interactive confirmation.
+
+Desktop and Orca updates now require both the original revision and content hash. This release also updates Linux D-Bus dependencies and checks the offline CLI and MCP packages during the desktop build.
 
 ### 0.3.4 · Local CLI and safer Agent workflows
 

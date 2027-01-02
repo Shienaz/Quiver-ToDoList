@@ -3,6 +3,7 @@
   "license": "MIT",
   "scripts": {
     "quiver": "tsx apps/cli/src/main.ts",
+    "quiver:mcp": "tsx apps/mcp/src/main.ts",
     "build": "pnpm -r build",
     "test": "pnpm -r test",
     "typecheck": "tsc --noEmit",

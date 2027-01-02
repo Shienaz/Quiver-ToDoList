@@ -100,7 +100,11 @@ test("round trips a local shard, batches readAll and caches root/context/memory"
     assert.equal(stale.reason, "conflict");
     assert.equal(stale.currentRevision, 2);
 
-    await rpc("write", "meta.json", "{}");
+    await assert.rejects(rpc("write", "meta.json", "{}"));
+    await assert.rejects(rpc("conditionalWrite", "meta.json", "{}", {mode:"unconditional"}));
+    await assert.rejects(rpc("conditionalWrite", "meta.json", "{}", {mode:"update",revision:1}));
+    assert.equal(await rpc("read", "meta.json"), null);
+    await rpc("conditionalWrite", "meta.json", "{}", {mode:"create"});
     assert.deepEqual(await rpc("read", "meta.json"), "{}");
 
     // Batch readAll returns meta + items + workspaces in a single RPC

@@ -388,7 +388,7 @@ test("Section 3.3: NodeFsAdapter lock, concurrency, stale lock, busy, corrupt, e
   const busyRes = await fastBusyFs.conditionalWrite(
     p + ".json",
     JSON.stringify(afterRace),
-    { mode: "unconditional" },
+    { mode: "create" },
   );
   assert.equal(busyRes.ok, false);
   if (!busyRes.ok) assert.equal(busyRes.reason, "busy");
@@ -853,7 +853,6 @@ test("Store.load batches via readAll and avoids double-reading normal shards on 
         fbReads++;
         return origRead(p);
       },
-      write: mem.write.bind(mem),
       conditionalWrite: mem.conditionalWrite.bind(mem),
       remove: mem.remove.bind(mem),
       watch: mem.watch.bind(mem),
